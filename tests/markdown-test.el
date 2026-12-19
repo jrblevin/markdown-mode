@@ -3481,6 +3481,29 @@ date: 2015-08-13 11:35:25 EST
     (markdown-test-range-has-face 24 46 'markdown-metadata-value-face)
     (markdown-test-range-has-face 48 50 'markdown-markup-face)))
 
+(ert-deftest test-markdown-font-lock/incomplete-yaml-metadata ()
+  "Fontify an opening YAML fence without a matching closing fence."
+  (let ((markdown-use-pandoc-style-yaml-metadata nil))
+    (dolist (text '("---\n_r_\n----\n"
+                    "---\n<em>r</em>\n----- -----\n"
+                    "---\n_r_\n...\n\n----\n"))
+      (markdown-test-string text
+        (should (get-text-property (point-min) 'markdown-yaml-metadata-begin))
+        (when (search-forward "..." nil t)
+          (should-not (get-text-property (- (point) 3)
+                                         'markdown-yaml-metadata-end)))))))
+
+(ert-deftest test-markdown-font-lock/yaml-metadata-followed-by-italic ()
+  "Fontify inline markup after a complete YAML metadata block."
+  (dolist (pandoc '(nil t))
+    (let ((markdown-use-pandoc-style-yaml-metadata pandoc)
+          (fence (if pandoc "..." "---")))
+      (markdown-test-string (concat "---\ntitle: post\n" fence "\n\n_r_\n")
+        (markdown-test-range-has-face 5 9 'markdown-metadata-key-face)
+        (search-forward "_r_")
+        (markdown-test-range-has-face (- (point) 2) (- (point) 2)
+                                      'markdown-italic-face)))))
+
 (ert-deftest test-markdown-font-lock/toml-metadata ()
   "Basic TOML metadata tests."
   (markdown-test-string

@@ -2984,9 +2984,9 @@ When FACELESS is non-nil, do not return matches where faces have been applied."
           (face (and faceless (text-property-not-all
                                (match-beginning 0) (match-end 0) 'face nil))))
       (cond
-       ;; In code block: move past it and recursively search again
+       ;; Skip the block, stopping at LAST if no closing fence was found.
        (bounds
-        (when (< (goto-char (cl-second bounds)) last)
+        (when (< (goto-char (min (or (cl-second bounds) last) last)) last)
           (markdown-match-inline-generic regex last faceless)))
        ;; When faces are found in the match range, skip over the match and
        ;; recursively search again.
