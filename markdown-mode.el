@@ -40,9 +40,8 @@
 (require 'url-parse)
 (require 'url-util)
 (require 'button)
-(require 'color)
-(require 'rx)
 (require 'subr-x)
+(eval-when-compile (require 'rx))
 
 (defvar jit-lock-start)
 (defvar jit-lock-end)
