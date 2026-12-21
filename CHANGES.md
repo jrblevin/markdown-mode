@@ -12,6 +12,7 @@
     - Bold, italic, and other inline constructs spanning a line break are
       now fontified when `jit-lock` fontifies the buffer in chunks
     - Do not create the checkbox button multiple times [gh-953][]
+    - Fix fontification when a YAML metadata block has no closing fence [gh-965][]
 
 *   Improvements:
     - Avoid unnecessary tree-sitter grammar checks when resolving fenced
@@ -28,6 +29,7 @@
   [gh-937]: https://github.com/jrblevin/markdown-mode/pull/937
   [gh-953]: https://github.com/jrblevin/markdown-mode/issues/953
   [gh-955]: https://github.com/jrblevin/markdown-mode/issues/955
+  [gh-965]: https://github.com/jrblevin/markdown-mode/issues/965
 
 # Markdown Mode 2.8
 
