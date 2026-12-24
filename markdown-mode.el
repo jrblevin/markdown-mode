@@ -799,6 +799,14 @@ Group 1 matches the opening square bracket and carat.
 Group 2 matches only the label, without the surrounding markup.
 Group 3 matches the closing square bracket.")
 
+(defconst markdown-footnote-chars
+  "[[:alnum:]-]"
+  "Regular expression matching any character for a footnote identifier.")
+
+(defconst markdown-regex-footnote-definition
+  (concat "^ \\{0,3\\}\\[\\(\\^" markdown-footnote-chars "*?\\)\\]:\\(?:[ \t]+\\|$\\)")
+  "Regular expression matching a footnote definition, capturing the label.")
+
 (defconst markdown-regex-header
   "^\\(?:\\(?1:[^\r\n\t -].*\\)\n\\(?:\\(?2:=+\\)\\|\\(?3:-+\\)\\)\\|\\(?4:#+[ \t]+\\)\\(?5:.*?\\)\\(?6:[ \t]+#+\\)?\\)$"
   "Regexp identifying Markdown headings.
@@ -1160,6 +1168,7 @@ Group 4 matches the text inside the delimiters.")
         'markdown-gfm-block-begin nil
         'markdown-gfm-block-end nil
         'markdown-gfm-code nil
+        'markdown-footnote nil
         'markdown-list-item nil
         'markdown-pre nil
         'markdown-blockquote nil
@@ -1339,6 +1348,40 @@ at baseline (not inside of a nested list)."
      ;; Otherwise, do nothing.
      (t bounds))))
 
+(defun markdown-syntax-propertize-footnotes (start end)
+  "Match footnote definitions from START to END.
+Stores the position of the definition in the `markdown-footnote'
+text property of all lines in the footnote: the paragraph that
+starts with the label, and the blank and indented lines after it."
+  (save-excursion
+    (goto-char start)
+    (markdown-search-backward-baseline)
+    (while (and (< (point) end)
+                (re-search-forward markdown-regex-footnote-definition end t))
+      (let ((begin (match-beginning 0)))
+        (unless (markdown-code-block-at-pos begin)
+          (while (and (zerop (forward-line))
+                      (not (eobp))
+                      (or (looking-at-p "[ \t]*$\\|    \\|\t")
+                          ;; The first paragraph can go on without indentation
+                          (not (or (markdown-prev-line-blank)
+                                   (markdown-new-baseline)
+                                   (looking-at-p markdown-regex-footnote-definition)
+                                   (looking-at-p markdown-regex-list)
+                                   (looking-at-p markdown-regex-blockquote))))))
+          (put-text-property begin (point) 'markdown-footnote begin))))))
+
+(defun markdown--pre-block-regexp (level)
+  "Return a regexp matching the indentation of a pre block at point.
+LEVEL is the number of list items the current line is nested in.
+Pre blocks need to be indented one level past the list level, and
+the text of a footnote is indented by one level itself.
+Assume point is positioned at beginning of line."
+  (format "^\\(    \\|\t\\)\\{%d\\}"
+          (if (get-text-property (point) 'markdown-footnote)
+              (+ level 2)
+            (1+ level))))
+
 (defun markdown-syntax-propertize-list-items (start end)
   "Propertize list items from START to END.
 Stores nested list item information in the `markdown-list-item'
@@ -1348,17 +1391,21 @@ giving the bounds of the current and parent list items."
   (save-excursion
     (goto-char start)
     (let ((prev-list-line -100)
-          bounds level pre-regexp)
+          bounds level pre-regexp footnote)
       ;; Find a baseline point with zero list indentation
       (markdown-search-backward-baseline)
       ;; Search for all list items between baseline and END
       (while (and (< (point) end)
                   (re-search-forward markdown-regex-list end 'limit))
+        (beginning-of-line)
+        ;; Lists do not continue into or out of a footnote
+        (unless (eq footnote (get-text-property (point) 'markdown-footnote))
+          (setq footnote (get-text-property (point) 'markdown-footnote)
+                bounds nil))
         ;; Level of list nesting
         (setq level (length bounds))
         ;; Pre blocks need to be indented one level past the list level
-        (setq pre-regexp (format "^\\(    \\|\t\\)\\{%d\\}" (1+ level)))
-        (beginning-of-line)
+        (setq pre-regexp (markdown--pre-block-regexp level))
         (cond
          ;; Reset at headings, horizontal rules, and top-level blank lines.
          ;; Propertize baseline when in range.
@@ -1391,14 +1438,11 @@ giving the bounds of the current and parent list items."
       ;; https://github.com/jrblevin/markdown-mode/issues/512
       (while (not finish)
         (let ((levels (markdown-calculate-list-levels))
-              indent pre-regexp close-regexp open close)
+              pre-regexp close-regexp open close)
           (while (and (< (point) end) (not close))
             ;; Search for a region with sufficient indentation
-            (if (null levels)
-                (setq indent 1)
-              (setq indent (1+ (length levels))))
-            (setq pre-regexp (format "^\\(    \\|\t\\)\\{%d\\}" indent))
-            (setq close-regexp (format "^\\(    \\|\t\\)\\{0,%d\\}\\([^ \t]\\)" (1- indent)))
+            (setq pre-regexp (markdown--pre-block-regexp (length levels)))
+            (setq close-regexp (format "^\\(    \\|\t\\)\\{0,%d\\}\\([^ \t]\\)" (length levels)))
 
             (cond
              ;; If not at the beginning of a line, move forward
@@ -1884,6 +1928,7 @@ START and END delimit region to propertize."
     (save-excursion
       (remove-text-properties start end markdown--syntax-properties)
       (markdown-syntax-propertize-fenced-block-constructs start end)
+      (markdown-syntax-propertize-footnotes start end)
       (markdown-syntax-propertize-list-items start end)
       (markdown-syntax-propertize-pre-blocks start end)
       (markdown-syntax-propertize-blockquotes start end)
@@ -2360,14 +2405,6 @@ Depending on your font, some reasonable choices are:
 (defvar-local markdown-footnote-counter 0
   "Counter for footnote numbers.")
 
-(defconst markdown-footnote-chars
-  "[[:alnum:]-]"
-  "Regular expression matching any character for a footnote identifier.")
-
-(defconst markdown-regex-footnote-definition
-  (concat "^ \\{0,3\\}\\[\\(\\^" markdown-footnote-chars "*?\\)\\]:\\(?:[ \t]+\\|$\\)")
-  "Regular expression matching a footnote definition, capturing the label.")
-
 
 ;;; Compatibility =============================================================
 
@@ -2484,6 +2521,10 @@ it means we are at baseline (not inside of a nested list)."
    ;; New list item at baseline.
    ((and marker (null levels))
     (setq levels (list indent)))
+   ;; Text in a footnote which is not indented past a list ends the list.
+   ;; Only lists in a footnote start with four or more spaces.
+   ((and (null marker) (>= indent 4) (<= indent (car (last levels))))
+    nil)
    ;; List item with greater indentation (four or more spaces).
    ;; Increase list level.
    ((and marker (>= indent (+ (car levels) markdown-list-indent-width)))
@@ -2519,8 +2560,8 @@ immediately  after a list item, return nil."
       ;; Search for all list items between baseline and LOC
       (while (and (< (point) first)
                   (re-search-forward markdown-regex-list first t))
-        (setq pre-regexp (format "^\\(    \\|\t\\)\\{%d\\}" (1+ (length levels))))
         (beginning-of-line)
+        (setq pre-regexp (markdown--pre-block-regexp (length levels)))
         (cond
          ;; Make sure this is not a header or hr
          ((markdown-new-baseline) (setq levels nil))
