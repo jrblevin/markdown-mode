@@ -980,6 +980,18 @@ When region starts/ends with spaces"
     (should (looking-at "^            $"))
     (should (markdown-next-line-blank-p))))
 
+(ert-deftest test-markdown-insertion/pre-footnote ()
+  "Test `markdown-pre-region' and `markdown-insert-pre' in a footnote."
+  (markdown-test-string "[^1]: Note\n\n    code\n\nText\n"
+    (search-forward "    code")
+    (markdown-pre-region (match-beginning 0) (match-end 0))
+    (should (string-equal (buffer-string)
+                          "[^1]: Note\n\n        code\n\nText\n")))
+  (markdown-test-string "[^1]: Note"
+    (goto-char (point-max))
+    (markdown-insert-pre)
+    (should (string-equal (buffer-string) "[^1]: Note\n\n        "))))
+
 (ert-deftest test-markdown-insertion/pre-faux-list ()
   "Test `markdown-pre-indentation' following a list-marker in a pre block."
   (markdown-test-string "    * pre block, not a list item\n"
@@ -3108,6 +3120,217 @@ See https://github.com/jrblevin/markdown-mode/issues/631"
         console.log(i);
     }"
     (markdown-test-range-has-face (point-min) (point-max) nil)))
+
+(defun markdown-test-pre-lines ()
+  "Return the text of all lines in pre blocks, without indentation."
+  (font-lock-ensure)
+  (save-excursion
+    (goto-char (point-min))
+    (let (lines)
+      (while (re-search-forward "^[ \t]*\\([^ \t\n].*\\)$" nil t)
+        (when (get-text-property (match-beginning 0) 'markdown-pre)
+          (push (match-string-no-properties 1) lines)))
+      (nreverse lines))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote ()
+  "Indented paragraphs of a footnote are not pre blocks.
+Details: https://github.com/jrblevin/markdown-mode/issues/963"
+  (markdown-test-string "Text[^1].
+
+[^1]: First paragraph
+goes on here.
+
+    Second _paragraph_.
+
+\tTab.
+
+        pre in footnote
+
+    Last paragraph.
+
+End.
+
+    pre after footnote
+"
+    (should (equal (markdown-test-pre-lines)
+                   '("pre in footnote" "pre after footnote")))
+    (search-forward "Second ")
+    (markdown-test-range-has-face (- (point) 7) (1- (point)) nil)
+    (markdown-test-range-has-face
+     (1+ (point)) (+ (point) 9) 'markdown-italic-face)
+    (search-forward "pre in footnote")
+    (markdown-test-range-has-face
+     (match-beginning 0) (1- (match-end 0)) 'markdown-pre-face)))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-region ()
+  "The region to propertize can end inside of a footnote."
+  (markdown-test-string "[^1]: Note
+
+    Second paragraph.
+
+    Third paragraph.
+"
+    (search-forward "Second")
+    (markdown-syntax-propertize (point-min) (point))
+    (should-not (markdown-test-pre-lines))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-list ()
+  "Test pre blocks and lists in a footnote and after it."
+  (markdown-test-string "- before
+
+[^note]:
+    Paragraph.
+
+    * item
+
+        Paragraph of item.
+
+            pre in item
+
+    > Quote
+
+        pre in footnote
+
+- after
+
+    Paragraph of item.
+
+        pre after footnote
+"
+    (should (equal (markdown-test-pre-lines)
+                   '("pre in item" "pre in footnote" "pre after footnote")))
+    (dolist (item '("- before" "* item" "- after"))
+      (search-forward item)
+      (should (= 1 (length (get-text-property
+                            (match-beginning 0) 'markdown-list-item)))))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-end ()
+  "Test text which looks like a footnote paragraph but is not in a footnote."
+  (dolist (before '("[^1]: Note\n\nText"
+                    "[^1]: Note\n# Heading"
+                    "[^1]: Note\n> Quote"
+                    "[^1]: Note\n***"
+                    "[1]: http://example.com"
+                    "Text[^1]:"
+                    "```\n[^1]: Note\n```"
+                    "[^1]: Note\n~~~\ncode\n~~~"
+                    "[^1]: Note\n<!-- comment -->"
+                    "<!--\n[^1]: Note\n-->"
+                    "<!--\nText\n\n[^1]: Note\n-->"))
+    (markdown-test-string (concat before "\n\n    pre\n")
+      (should (equal (markdown-test-pre-lines) '("pre"))))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-end-after-code ()
+  "Text right after a code block in a footnote ends the footnote."
+  (dolist (code '("        code\n" "    ```\n    code\n    ```\n"))
+    (markdown-test-string (concat "[^1]: Note\n\n" code "Text\n\n    pre\n")
+      (search-forward "Text")
+      (should-not (get-text-property (match-beginning 0) 'markdown-footnote))
+      (search-forward "    pre")
+      (should (get-text-property (match-beginning 0) 'markdown-pre)))))
+
+(ert-deftest test-markdown-lists/footnote-ends-list-item ()
+  "A list item ends at the next footnote."
+  (dolist (item '("[^1]: Note\n\n    - item\n" "- item\n"))
+    (markdown-test-string (concat item "[^2]: Note\n\n    Paragraph.\n")
+      (search-forward "- item")
+      (markdown-demote)
+      (should (string-equal
+               (buffer-string)
+               (concat (replace-regexp-in-string "- item" "    - item" item t t)
+                       "[^2]: Note\n\n    Paragraph.\n"))))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-comment ()
+  "Test footnote definitions in and after HTML comments."
+  (markdown-test-string "<!--
+Comment
+
+[^1]: Note
+-->
+
+    pre
+
+<!-- [^2]: Note -->
+[^3]: Note
+
+    Second paragraph.
+"
+    (should (equal (markdown-test-pre-lines) '("pre")))
+    ;; The region to propertize can start inside of a comment
+    (search-forward "[^1]")
+    (markdown-syntax-propertize (line-beginning-position) (point-max))
+    (should (equal (markdown-test-pre-lines) '("pre"))))
+  ;; This is no comment
+  (markdown-test-string "```\n<!--\n```\n\n[^1]: Note\n\n    Second paragraph.\n"
+    (should-not (markdown-test-pre-lines))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-list-levels ()
+  "List levels do not carry over into a footnote or out of it."
+  (markdown-test-string "- before
+[^1]: Note
+
+    Paragraph.
+
+        pre in footnote
+
+    - item
+
+- after
+
+    - nested
+
+        Paragraph of nested item.
+"
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))
+    (goto-char (point-max))
+    (should (equal (markdown-calculate-list-levels) '(4 0)))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-partial ()
+  "Propertizing only the end of a footnote gives the same pre blocks."
+  (markdown-test-string "[^1]: Note
+
+    - item
+
+    Paragraph.
+
+        pre in footnote
+"
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))
+    (search-forward "    pre")
+    (markdown-syntax-propertize (line-beginning-position) (point-max))
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-edit ()
+  "Text after a paragraph which is taken out of a footnote is a pre block."
+  (markdown-test-string "[^1]: Note
+
+    Second paragraph.
+
+    Third paragraph.
+"
+    (should-not (markdown-test-pre-lines))
+    (search-forward "    ")
+    (replace-match "")
+    (syntax-propertize (point-max))
+    (should (equal (markdown-test-pre-lines) '("Third paragraph.")))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-fenced ()
+  "Test a fenced code block in a footnote."
+  (markdown-test-string "[^1]: Note:
+
+    ```
+    code
+    ```
+
+    Text.
+"
+    (should-not (markdown-test-pre-lines))
+    (search-forward "code")
+    (markdown-test-range-has-face
+     (match-beginning 0) (1- (match-end 0)) 'markdown-pre-face)
+    (search-forward "Text.")
+    (markdown-test-range-has-face
+     (match-beginning 0) (1- (match-end 0)) nil)))
 
 (ert-deftest test-markdown-font-lock/fenced-1 ()
   "Test fenced code blocks containing four-space indents."
@@ -6330,6 +6553,14 @@ indented the same amount."
       (let ((fill-column 20)) ; could fit "footnote" after label, but shouldn't
         (fill-paragraph)
         (should (string-equal (buffer-string) str))))))
+
+(ert-deftest test-markdown-filling/wrap-second-paragraph-footnote ()
+  "Paragraphs after the first are filled and keep their indentation."
+  (markdown-test-string "[^label]: Note\n\n    Long line should be wrapped"
+    (let ((fill-column 25))
+      (goto-char (point-max))
+      (fill-paragraph)
+      (should (string-equal (buffer-string) "[^label]: Note\n\n    Long line should be\n    wrapped")))))
 
 (ert-deftest test-markdown-filling/wrap-same-line-footnote ()
   "Additional lines must be indented one level (four spaces) when wrapped."
