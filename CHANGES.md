@@ -16,6 +16,9 @@
     - Paragraphs and lists in a footnote are no longer treated as code blocks [gh-963][]
 
 *   Improvements:
+    - Remove unused `color` require, load `rx` at compile time only, and
+      lazy-load `url-parse`, `url-util`, and `edit-indirect` to reduce
+      startup load time
     - Avoid unnecessary tree-sitter grammar checks when resolving fenced
       code block languages [gh-955][]
     - Tables aligned in the source stay visually aligned when markup

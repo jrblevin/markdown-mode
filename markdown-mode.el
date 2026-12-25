@@ -37,8 +37,6 @@
 (require 'outline)
 (require 'thingatpt)
 (require 'cl-lib)
-(require 'url-parse)
-(require 'url-util)
 (require 'button)
 (require 'subr-x)
 (eval-when-compile (require 'rx))
@@ -55,6 +53,12 @@
 (declare-function mailcap-file-name-to-mime-type "mailcap")
 (declare-function dnd-get-local-file-name "dnd")
 (declare-function dnd-open-local-file "dnd")
+(declare-function url-generic-parse-url "url-parse")
+(declare-function url-fullness "url-parse")
+(declare-function url-path-and-query "url-parse")
+(declare-function url-type "url-parse")
+(declare-function url-unhex "url-util")
+(declare-function url-unhex-string "url-util")
 
 ;; for older emacs<29
 (declare-function mailcap-mime-type-to-extension "mailcap")
@@ -8327,6 +8331,7 @@ characters."
         (tmp "")
         (case-fold-search t))
     (while (string-match "%\\([01][0-9a-f]\\|20\\)" str)
+      (require 'url-util)
       (let* ((start (match-beginning 0))
              (ch1 (url-unhex (elt str (+ start 1))))
              (code (+ (* 16 ch1)
@@ -8409,6 +8414,7 @@ returns nil."
                            (downcase (if (string= ref "") text ref))))))))
 
 (defun markdown--browse-url (url)
+  (require 'url-parse)
   (let* ((struct (url-generic-parse-url url))
          (full (url-fullness struct))
          (file url))
@@ -9313,6 +9319,7 @@ or \\[markdown-toggle-inline-images]."
           (when (and imagep
                      (not (zerop (length file))))
             (unless (file-exists-p file)
+              (require 'url-parse)
               (let* ((download-file (funcall markdown-translate-filename-function file))
                      (valid-url (ignore-errors
                                   (member (downcase (url-type (url-generic-parse-url download-file)))
@@ -9323,6 +9330,7 @@ or \\[markdown-toggle-inline-images]."
                     ;; strip query parameter
                     (setq file (replace-regexp-in-string "?.+\\'" "" file))
                     (unless (file-exists-p file)
+                      (require 'url-util)
                       (setq file (url-unhex-string file)))))))
             (when (file-exists-p file)
               (let* ((abspath (if (file-name-absolute-p file)
@@ -9522,10 +9530,10 @@ position."
          '(font-lock-fontified t fontified t font-lock-multiline t))
         (set-buffer-modified-p modified)))))
 
-(require 'edit-indirect nil t)
 (defvar edit-indirect-guess-mode-function)
 (defvar edit-indirect-after-commit-functions)
 (defvar edit-indirect--overlay)
+(declare-function edit-indirect-region "edit-indirect")
 (declare-function edit-indirect-commit "edit-indirect")
 (declare-function edit-indirect--commit "edit-indirect")
 
@@ -9576,7 +9584,8 @@ at the END of code blocks."
   "Edit Markdown code block in an indirect buffer."
   (interactive)
   (save-excursion
-    (if (fboundp 'edit-indirect-region)
+    (if (or (require 'edit-indirect nil t)
+            (fboundp 'edit-indirect-region))
         (if-let* ((bounds (markdown-get-enclosing-fenced-block-construct))
                   (fence-begin (nth 0 bounds))
                   (fence-end (nth 1 bounds)))
@@ -10487,6 +10496,7 @@ rows and columns and the column alignment."
     (markdown-insert-inline-image link-text filepath)))
 
 (defun markdown--file-media-handler (_mimetype data)
+  (require 'url-util)
   (let* ((data (split-string data "[\0\r\n]" t "^file://"))
          (files (cdr data)))
     (while (not (null files))
@@ -10697,9 +10707,10 @@ rows and columns and the column alignment."
     (add-hook 'change-major-mode-hook #'markdown-remove-gfm-checkbox-overlays t t))
 
   ;; edit-indirect
-  (add-hook 'edit-indirect-after-commit-functions
-            #'markdown--edit-indirect-after-commit-function
-            nil 'local)
+  ;; Not `add-hook': it would set the void default to nil, and then the
+  ;; `defcustom' in `edit-indirect' would ignore the user's saved value.
+  (setq-local edit-indirect-after-commit-functions
+              (list #'markdown--edit-indirect-after-commit-function t))
 
   ;; Marginalized headings
   (when markdown-marginalize-headers
