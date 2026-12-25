@@ -980,6 +980,18 @@ When region starts/ends with spaces"
     (should (looking-at "^            $"))
     (should (markdown-next-line-blank-p))))
 
+(ert-deftest test-markdown-insertion/pre-footnote ()
+  "Test `markdown-pre-region' and `markdown-insert-pre' in a footnote."
+  (markdown-test-string "[^1]: Note\n\n    code\n\nText\n"
+    (search-forward "    code")
+    (markdown-pre-region (match-beginning 0) (match-end 0))
+    (should (string-equal (buffer-string)
+                          "[^1]: Note\n\n        code\n\nText\n")))
+  (markdown-test-string "[^1]: Note"
+    (goto-char (point-max))
+    (markdown-insert-pre)
+    (should (string-equal (buffer-string) "[^1]: Note\n\n        "))))
+
 (ert-deftest test-markdown-insertion/pre-faux-list ()
   "Test `markdown-pre-indentation' following a list-marker in a pre block."
   (markdown-test-string "    * pre block, not a list item\n"
@@ -3200,9 +3212,87 @@ End.
                     "[^1]: Note\n***"
                     "[1]: http://example.com"
                     "Text[^1]:"
-                    "```\n[^1]: Note\n```"))
+                    "```\n[^1]: Note\n```"
+                    "[^1]: Note\n~~~\ncode\n~~~"
+                    "[^1]: Note\n<!-- comment -->"
+                    "<!--\n[^1]: Note\n-->"
+                    "<!--\nText\n\n[^1]: Note\n-->"))
     (markdown-test-string (concat before "\n\n    pre\n")
       (should (equal (markdown-test-pre-lines) '("pre"))))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-comment ()
+  "Test footnote definitions in and after HTML comments."
+  (markdown-test-string "<!--
+Comment
+
+[^1]: Note
+-->
+
+    pre
+
+<!-- [^2]: Note -->
+[^3]: Note
+
+    Second paragraph.
+"
+    (should (equal (markdown-test-pre-lines) '("pre")))
+    ;; The region to propertize can start inside of a comment
+    (search-forward "[^1]")
+    (markdown-syntax-propertize (line-beginning-position) (point-max))
+    (should (equal (markdown-test-pre-lines) '("pre"))))
+  ;; This is no comment
+  (markdown-test-string "```\n<!--\n```\n\n[^1]: Note\n\n    Second paragraph.\n"
+    (should-not (markdown-test-pre-lines))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-list-levels ()
+  "List levels do not carry over into a footnote or out of it."
+  (markdown-test-string "- before
+[^1]: Note
+
+    Paragraph.
+
+        pre in footnote
+
+    - item
+
+- after
+
+    - nested
+
+        Paragraph of nested item.
+"
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))
+    (goto-char (point-max))
+    (should (equal (markdown-calculate-list-levels) '(4 0)))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-partial ()
+  "Propertizing only the end of a footnote gives the same pre blocks."
+  (markdown-test-string "[^1]: Note
+
+    - item
+
+    Paragraph.
+
+        pre in footnote
+"
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))
+    (search-forward "    pre")
+    (markdown-syntax-propertize (line-beginning-position) (point-max))
+    (should (equal (markdown-test-pre-lines) '("pre in footnote")))))
+
+(ert-deftest test-markdown-font-lock/pre-footnote-edit ()
+  "Text after a paragraph which is taken out of a footnote is a pre block."
+  (markdown-test-string "[^1]: Note
+
+    Second paragraph.
+
+    Third paragraph.
+"
+    (should-not (markdown-test-pre-lines))
+    (search-forward "    ")
+    (replace-match "")
+    (syntax-propertize (point-max))
+    (should (equal (markdown-test-pre-lines) '("Third paragraph.")))))
 
 (ert-deftest test-markdown-font-lock/pre-footnote-fenced ()
   "Test a fenced code block in a footnote."

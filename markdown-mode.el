@@ -1352,24 +1352,37 @@ at baseline (not inside of a nested list)."
   "Match footnote definitions from START to END.
 Stores the position of the definition in the `markdown-footnote'
 text property of all lines in the footnote: the paragraph that
-starts with the label, and the blank and indented lines after it."
+starts with the label, and the blank and indented lines after it.
+Definitions in code blocks and HTML comments are ignored."
   (save-excursion
     (goto-char start)
     (markdown-search-backward-baseline)
-    (while (and (< (point) end)
-                (re-search-forward markdown-regex-footnote-definition end t))
-      (let ((begin (match-beginning 0)))
-        (unless (markdown-code-block-at-pos begin)
-          (while (and (zerop (forward-line))
-                      (not (eobp))
-                      (or (looking-at-p "[ \t]*$\\|    \\|\t")
-                          ;; The first paragraph can go on without indentation
-                          (not (or (markdown-prev-line-blank)
-                                   (markdown-new-baseline)
-                                   (looking-at-p markdown-regex-footnote-definition)
-                                   (looking-at-p markdown-regex-list)
-                                   (looking-at-p markdown-regex-blockquote))))))
-          (put-text-property begin (point) 'markdown-footnote begin))))))
+    ;; The baseline can be inside of a comment
+    (when (nth 4 (syntax-ppss))
+      (re-search-forward markdown-regex-comment-end nil 'move))
+    (let ((regexp (concat markdown-regex-footnote-definition
+                          "\\|^ \\{0,3\\}" markdown-regex-comment-start)))
+      (while (and (< (point) end)
+                  (re-search-forward regexp end t))
+        (let ((begin (match-beginning 0))
+              (label (match-beginning 1)))
+          (cond
+           ((markdown-code-block-at-pos begin))
+           ;; Skip a comment
+           ((not label)
+            (re-search-forward markdown-regex-comment-end nil 'move))
+           (t
+            (while (and (zerop (forward-line))
+                        (not (eobp))
+                        (or (looking-at-p "[ \t]*$\\|    \\|\t")
+                            ;; The first paragraph can go on without indentation
+                            (not (or (looking-at-p regexp)
+                                     (markdown-prev-line-blank)
+                                     (markdown-new-baseline)
+                                     (markdown-code-block-at-point-p)
+                                     (looking-at-p markdown-regex-list)
+                                     (looking-at-p markdown-regex-blockquote))))))
+            (put-text-property begin (point) 'markdown-footnote begin))))))))
 
 (defun markdown--pre-block-regexp (level)
   "Return a regexp matching the indentation of a pre block at point.
@@ -1381,6 +1394,10 @@ Assume point is positioned at beginning of line."
           (if (get-text-property (point) 'markdown-footnote)
               (+ level 2)
             (1+ level))))
+
+(defun markdown--list-end-regexp (level)
+  "Return a regexp matching text which can end one of LEVEL nested list items."
+  (format "^\\(    \\|\t\\)\\{0,%d\\}\\([^ \t]\\)" level))
 
 (defun markdown-syntax-propertize-list-items (start end)
   "Propertize list items from START to END.
@@ -1438,11 +1455,16 @@ giving the bounds of the current and parent list items."
       ;; https://github.com/jrblevin/markdown-mode/issues/512
       (while (not finish)
         (let ((levels (markdown-calculate-list-levels))
+              (footnote (get-text-property (point) 'markdown-footnote))
               pre-regexp close-regexp open close)
           (while (and (< (point) end) (not close))
+            ;; Lists do not continue into or out of a footnote
+            (unless (eq footnote (get-text-property (point) 'markdown-footnote))
+              (setq footnote (get-text-property (point) 'markdown-footnote)
+                    levels (markdown-calculate-list-levels)))
             ;; Search for a region with sufficient indentation
             (setq pre-regexp (markdown--pre-block-regexp (length levels)))
-            (setq close-regexp (format "^\\(    \\|\t\\)\\{0,%d\\}\\([^ \t]\\)" (length levels)))
+            (setq close-regexp (markdown--list-end-regexp (length levels)))
 
             (cond
              ;; If not at the beginning of a line, move forward
@@ -2554,13 +2576,24 @@ list item, and so on.  The depth of the list item is therefore
 the length of the returned list.  If the point is not at or
 immediately  after a list item, return nil."
   (save-excursion
-    (let ((first (point)) levels indent pre-regexp)
+    (let ((first (point))
+          (text-regexp (concat markdown-regex-block-separator "[ \t]+[^ \t\n]"))
+          levels marker pre-regexp)
       ;; Find a baseline point with zero list indentation
       (markdown-search-backward-baseline)
-      ;; Search for all list items between baseline and LOC
+      ;; Lists do not continue into or out of a footnote
+      (goto-char (previous-single-property-change
+                  (min (1+ first) (point-max)) 'markdown-footnote nil (point)))
+      ;; Search for all list items between baseline and LOC.  In a footnote
+      ;; indented text can end a list too, since all text is indented there.
       (while (and (< (point) first)
-                  (re-search-forward markdown-regex-list first t))
+                  (re-search-forward
+                   (if (and levels (get-text-property (point) 'markdown-footnote))
+                       (concat markdown-regex-list "\\|" text-regexp)
+                     markdown-regex-list)
+                   first t))
         (beginning-of-line)
+        (setq marker (and (looking-at markdown-regex-list) (match-string 2)))
         (setq pre-regexp (markdown--pre-block-regexp (length levels)))
         (cond
          ;; Make sure this is not a header or hr
@@ -2568,10 +2601,11 @@ immediately  after a list item, return nil."
          ;; Make sure this is not a line from a pre block
          ((looking-at-p pre-regexp))
          ;; If not, then update levels
-         (t
-          (setq indent (current-indentation))
-          (setq levels (markdown-update-list-levels (match-string 2)
-                                                    indent levels))))
+         ((or marker
+              (and levels
+                   (looking-at-p (markdown--list-end-regexp (length levels)))))
+          (setq levels (markdown-update-list-levels
+                        marker (current-indentation) levels))))
         (end-of-line))
       levels)))
 
@@ -4557,9 +4591,12 @@ Arguments BEG and END specify the beginning and end of the region."
 Also see `markdown-blockquote-indentation'."
   (save-excursion
     (goto-char loc)
+    (syntax-propertize loc)
     (let* ((list-level (length (markdown-calculate-list-levels)))
+           (footnote (and (> loc (point-min))
+                          (get-text-property (1- loc) 'markdown-footnote)))
            indent)
-      (dotimes (_ (1+ list-level) indent)
+      (dotimes (_ (if footnote (+ list-level 2) (1+ list-level)) indent)
         (setq indent (concat indent "    "))))))
 
 (defun markdown-insert-pre ()
