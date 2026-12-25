@@ -1372,16 +1372,31 @@ Definitions in code blocks and HTML comments are ignored."
            ((not label)
             (re-search-forward markdown-regex-comment-end nil 'move))
            (t
-            (while (and (zerop (forward-line))
-                        (not (eobp))
-                        (or (looking-at-p "[ \t]*$\\|    \\|\t")
-                            ;; The first paragraph can go on without indentation
+            (let ((paragraph t) list)
+              (while (and (zerop (forward-line))
+                          (not (eobp))
+                          (cond
+                           ((looking-at-p "[ \t]*$")
+                            (setq paragraph nil)
+                            t)
+                           ((looking-at-p "    \\|\t")
+                            (when (looking-at-p markdown-regex-list)
+                              (setq list t))
+                            (cond
+                             ;; Code is not a paragraph
+                             ((markdown-code-block-at-point-p)
+                              (setq paragraph nil))
+                             ((or list
+                                  (not (looking-at-p "\\(?:    \\|\t\\)\\{2\\}")))
+                              (setq paragraph t)))
+                            t)
+                           ;; A paragraph can go on without indentation
+                           (paragraph
                             (not (or (looking-at-p regexp)
-                                     (markdown-prev-line-blank)
                                      (markdown-new-baseline)
                                      (markdown-code-block-at-point-p)
                                      (looking-at-p markdown-regex-list)
-                                     (looking-at-p markdown-regex-blockquote))))))
+                                     (looking-at-p markdown-regex-blockquote))))))))
             (put-text-property begin (point) 'markdown-footnote begin))))))))
 
 (defun markdown--pre-block-regexp (level)
@@ -2707,7 +2722,8 @@ upon failure."
   "Move to end of list item with pre-marker indentation LEVEL.
 Return the point at the end when a list item was found at the
 original point.  If the point is not in a list item, do nothing."
-  (let (indent)
+  (let ((footnote (get-text-property (point) 'markdown-footnote))
+        indent)
     (forward-line)
     ;; #904 consider a space indentation and tab indentation case
     (save-excursion
@@ -2718,6 +2734,9 @@ original point.  If the point is not in a list item, do nothing."
         (cond
          ;; Stop at end of the buffer.
          ((eobp) nil)
+         ;; Stop at the start or the end of a footnote
+         ((not (eq footnote (get-text-property (point) 'markdown-footnote)))
+          nil)
          ;; Continue while indentation is the same or greater
          ((>= indent level) t)
          ;; Continue if the current line is blank

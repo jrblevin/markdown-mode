@@ -3220,6 +3220,26 @@ End.
     (markdown-test-string (concat before "\n\n    pre\n")
       (should (equal (markdown-test-pre-lines) '("pre"))))))
 
+(ert-deftest test-markdown-font-lock/pre-footnote-end-after-code ()
+  "Text right after a code block in a footnote ends the footnote."
+  (dolist (code '("        code\n" "    ```\n    code\n    ```\n"))
+    (markdown-test-string (concat "[^1]: Note\n\n" code "Text\n\n    pre\n")
+      (search-forward "Text")
+      (should-not (get-text-property (match-beginning 0) 'markdown-footnote))
+      (search-forward "    pre")
+      (should (get-text-property (match-beginning 0) 'markdown-pre)))))
+
+(ert-deftest test-markdown-lists/footnote-ends-list-item ()
+  "A list item ends at the next footnote."
+  (dolist (item '("[^1]: Note\n\n    - item\n" "- item\n"))
+    (markdown-test-string (concat item "[^2]: Note\n\n    Paragraph.\n")
+      (search-forward "- item")
+      (markdown-demote)
+      (should (string-equal
+               (buffer-string)
+               (concat (replace-regexp-in-string "- item" "    - item" item t t)
+                       "[^2]: Note\n\n    Paragraph.\n"))))))
+
 (ert-deftest test-markdown-font-lock/pre-footnote-comment ()
   "Test footnote definitions in and after HTML comments."
   (markdown-test-string "<!--
