@@ -4153,6 +4153,52 @@ across blocks]"
      (markdown-range-property-any
       (point-min) (point-max) 'face '(markdown-html-entity-face)))))
 
+(ert-deftest test-markdown-html-entity/view-modes ()
+  "Display character references separately and preserve the source text."
+  (let ((source "&amp;&amp; &nbsp; &apos; &unknown; &#60; &#x3e; &#0; &#xD800;")
+        (nbsp (and (char-displayable-p #xa0) "\u00a0")))
+    (dolist (mode '(markdown-view-mode gfm-view-mode))
+      (markdown-test-string-mode mode source
+        (let ((text (buffer-string)))
+          (should (equal text source))
+          (should (= (next-single-property-change 0 'display text) 5)))
+        (dolist (expected (list "&" "&" nbsp "'" nil "<" ">" nil nil))
+          (re-search-forward markdown-regex-html-entity)
+          (markdown-test-range-property-equals
+           (match-beginning 0) (1- (match-end 0)) 'display expected))))))
+
+(ert-deftest test-markdown-html-entity/contexts ()
+  "Decode prose and link labels, leaving code and escapes intact."
+  (markdown-test-string-gfm-view
+      "Returns: &amp;\n\n`&amp;` \\&amp; [&amp;](url)\n\n```\n&amp;\n```"
+    (dolist (expected '("&" nil nil "&" nil))
+      (search-forward "&amp;")
+      (markdown-test-range-property-equals
+       (match-beginning 0) (1- (match-end 0)) 'display expected))))
+
+(ert-deftest test-markdown-html-entity/plain-url ()
+  "Do not make a partial URL clickable when markup is hidden."
+  (markdown-test-string-view
+      "See &lt;https://example.org&gt; and https://example.net/"
+    (search-forward "example.org")
+    (should-not (get-text-property (1- (point)) 'keymap))
+    (should (equal (get-text-property (point) 'display) ">"))
+    (search-forward "example.net")
+    (should (get-text-property (1- (point)) 'keymap))))
+
+(ert-deftest test-markdown-html-entity/toggle ()
+  "Preserve emphasis when toggling markup hiding."
+  (markdown-test-string "**&amp;**"
+    (dolist (hide '(nil t nil))
+      (markdown-toggle-markup-hiding (if hide 1 -1))
+      (font-lock-ensure)
+      (markdown-test-range-has-face 3 7 'markdown-bold-face)
+      (markdown-test-range-property-equals 3 7 'display (and hide "&"))
+      (if hide
+          (should-not (markdown-range-property-any
+                       3 7 'face '(markdown-html-entity-face)))
+        (markdown-test-range-has-face 3 7 'markdown-html-entity-face)))))
+
 (ert-deftest test-markdown-font-lock/html-tags-in-syntax-file ()
   "Test matching HTML tags in syntax.text."
   (markdown-test-file "syntax.text"
