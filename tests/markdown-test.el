@@ -8428,6 +8428,136 @@ Detail: https://github.com/jrblevin/markdown-mode/issues/747"
             (should (search-forward (file-name-nondirectory file) nil t))))
       (delete-file file))))
 
+(ert-deftest test-markdown-loading/lazy-requires ()
+  "Test that deferred libraries stay unloaded on require and load on demand."
+  (let* ((emacs (expand-file-name invocation-name invocation-directory))
+         (md-file (or (symbol-file 'markdown-mode 'defun)
+                      (locate-library "markdown-mode")))
+         (compiled-p (and md-file (string-suffix-p ".elc" md-file)))
+         (tmp-dir (make-temp-file "markdown-lazy-load-" t))
+         (stub-dir (expand-file-name "stub" tmp-dir))
+         (stderr-file (expand-file-name "stderr.log" tmp-dir)))
+    (unwind-protect
+        (progn
+          (make-directory stub-dir t)
+          (with-temp-file (expand-file-name "edit-indirect.el" stub-dir)
+            (insert
+             ";;; edit-indirect.el --- test stub -*- lexical-binding: t; -*-\n"
+             "(defvar edit-indirect-guess-mode-function nil)\n"
+             "(defcustom edit-indirect-after-commit-functions nil\n"
+             "  \"Hook run after committing.\" :type 'hook :group 'editing)\n"
+             "(defvar edit-indirect--overlay nil)\n"
+             "(defun edit-indirect--commit () nil)\n"
+             "(defun edit-indirect-commit () nil)\n"
+             "(defun edit-indirect-region (beg end &optional _display)\n"
+             "  (let ((parent (current-buffer))\n"
+             "        (content (buffer-substring-no-properties beg end))\n"
+             "        (buf (generate-new-buffer \" *edit-indirect-stub*\")))\n"
+             "    (with-current-buffer buf\n"
+             "      (insert content)\n"
+             "      (funcall edit-indirect-guess-mode-function parent beg end))\n"
+             "    buf))\n"
+             "(provide 'edit-indirect)\n"))
+          (with-temp-buffer
+            (let* ((expr
+                    (prin1-to-string
+                     `(progn
+                        (setq user-emacs-directory ,(file-name-as-directory tmp-dir)
+                              temporary-file-directory ,(file-name-as-directory tmp-dir)
+                              package-user-dir ,(expand-file-name "elpa" tmp-dir)
+                              native-comp-jit-compilation nil
+                              create-lockfiles nil)
+                        (when (and (fboundp 'startup-redirect-eln-cache)
+                                   (boundp 'native-comp-eln-load-path))
+                          (startup-redirect-eln-cache
+                           ,(expand-file-name "eln-cache" tmp-dir)))
+                        (add-to-list 'load-path ,stub-dir)
+                        (custom-set-variables
+                         '(edit-indirect-after-commit-functions '(my-hook)))
+                        (require 'markdown-mode ,md-file)
+                        (let* ((loaded
+                                (list (cons 'color (featurep 'color))
+                                      (cons 'rx (featurep 'rx))
+                                      (cons 'url-parse (featurep 'url-parse))
+                                      (cons 'url-util (featurep 'url-util))
+                                      (cons 'edit-indirect (featurep 'edit-indirect))))
+                               (opened nil)
+                               (url-parse-res
+                                (progn
+                                  (cl-letf (((symbol-function 'browse-url)
+                                             (lambda (url &rest _) (setq opened url))))
+                                    (markdown--browse-url "https://example.com/a?b=1"))
+                                  (list opened
+                                        (featurep 'url-parse)
+                                        (featurep 'url-util))))
+                               (url-util-res
+                                (list (markdown--unhex-url-string "foo%20bar")
+                                      (featurep 'url-util)))
+                               (edit-indirect-res
+                                (with-temp-buffer
+                                  (insert "```elisp\n(+ 1 2)\n```\n")
+                                  (markdown-mode)
+                                  (let ((before-edit (featurep 'edit-indirect))
+                                        (default-bound-before
+                                         (default-boundp
+                                          'edit-indirect-after-commit-functions))
+                                        (hook-before
+                                         edit-indirect-after-commit-functions))
+                                    (goto-char (point-min))
+                                    (forward-line 1)
+                                    (markdown-edit-code-block)
+                                    (list
+                                     before-edit
+                                     default-bound-before
+                                     hook-before
+                                     (featurep 'edit-indirect)
+                                     (default-value
+                                      'edit-indirect-after-commit-functions)
+                                     edit-indirect-after-commit-functions
+                                     (not (null
+                                           (advice-member-p
+                                            #'markdown--edit-indirect-move-to-committed-position
+                                            'edit-indirect-commit)))
+                                     (not (null
+                                           (advice-member-p
+                                            #'markdown--edit-indirect-save-committed-position
+                                            'edit-indirect--commit))))))))
+                          (prin1 (list loaded url-parse-res url-util-res
+                                       edit-indirect-res))))))
+                   (status (call-process emacs nil (list t stderr-file) nil
+                                         "-Q" "--batch" "--eval" expr))
+                   (stderr (when (file-exists-p stderr-file)
+                             (with-temp-buffer
+                               (insert-file-contents stderr-file)
+                               (buffer-string)))))
+              (unless (= status 0)
+                (ert-fail (format "Child Emacs exited with status %d\nstdout:\n%s\nstderr:\n%s"
+                                  status (buffer-string) (or stderr ""))))
+              (goto-char (point-min))
+              (pcase-let ((`(,loaded ,url-parse-res ,url-util-res ,edit-indirect-res)
+                           (condition-case err
+                               (read (current-buffer))
+                             (error
+                              (ert-fail
+                               (format "Failed to read child output (%S)\nstdout:\n%s\nstderr:\n%s"
+                                       err (buffer-string) (or stderr "")))))))
+                (should-not (cdr (assq 'color loaded)))
+                (when compiled-p
+                  (should-not (cdr (assq 'rx loaded))))
+                (should-not (cdr (assq 'url-parse loaded)))
+                (should-not (cdr (assq 'url-util loaded)))
+                (should-not (cdr (assq 'edit-indirect loaded)))
+                (should (equal url-parse-res
+                               '("https://example.com/a?b=1" t nil)))
+                (should (equal url-util-res '("foo bar" t)))
+                (should (equal edit-indirect-res
+                               '(nil nil
+                                 (markdown--edit-indirect-after-commit-function t)
+                                 t (my-hook)
+                                 (markdown--edit-indirect-after-commit-function t)
+                                 t t)))))))
+      (delete-directory tmp-dir t))))
+
 (provide 'markdown-test)
 
 ;;; markdown-test.el ends here
