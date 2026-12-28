@@ -46,8 +46,10 @@
 (defvar flyspell-generic-check-word-predicate)
 (defvar electric-pair-pairs)
 (defvar sh-ancestor-alist)
+(defvar sgml-char-names)
 (defvar auto-insert)
 
+(declare-function org-entity-get "org-entities")
 (declare-function project-roots "project")
 (declare-function sh-set-shell "sh-script")
 (declare-function mailcap-file-name-to-mime-type "mailcap")
@@ -2009,6 +2011,10 @@ You can interactively toggle the value of this variable with
 `markdown-toggle-markup-hiding', \\[markdown-toggle-markup-hiding],
 or from the Markdown > Show & Hide menu.
 
+When markup is hidden, named and numeric HTML character references
+are displayed as Unicode characters.  Unrecognized references and
+those in code are displayed literally.
+
 Markup hiding works by adding text properties to positions in the
 buffer---either the `invisible' property or the `display' property
 in cases where alternative glyphs are used (e.g., list bullets).
@@ -2332,6 +2338,49 @@ Depending on your font, some reasonable choices are:
          ,@(when markdown-hide-markup
              `(display ,markdown-footnote-display))))
 
+(defun markdown--decode-html-entity (text)
+  "Return the Unicode character for the HTML character reference TEXT.
+Return nil if TEXT is invalid or unsupported.
+
+TEXT may be a named, decimal, or hexadecimal reference.
+For example, &amp;, &#38;, and &#x26; all represent an ampersand."
+  (save-match-data
+    (pcase text
+      ((rx bos "&#" (or (let decimal (repeat 1 7 digit))
+                        (seq (any "xX") (let hex (repeat 1 6 xdigit))))
+           ";" eos)
+       (let ((code (string-to-number (or decimal hex) (if hex 16 10))))
+         (when (and (<= 1 code #x10FFFF) (not (<= #xD800 code #xDFFF)))
+           code)))
+      ((rx bos "&" (let name (+ alnum)) ";" eos)
+       (require 'org-entities)
+       (if-let* ((entry (org-entity-get name))
+                 (html (nth 3 entry))
+                 ((equal html text))
+                 (unicode (nth 6 entry))
+                 ((length= unicode 1)))
+           (aref unicode 0)
+         (require 'sgml-mode)
+         (seq-position sgml-char-names name))))))
+
+(defun markdown--html-entity-properties ()
+  "Return a Font Lock face or property list for the matched HTML entity.
+When markup is hidden, use a `display' string for entities that can
+be rendered here.  Otherwise, return `markdown-html-entity-face'."
+  (if-let* (markdown-hide-markup
+            (beg (match-beginning 0))
+            ((not (or (markdown-code-block-at-point-p beg)
+                      (markdown-in-comment-p beg)
+                      (markdown--face-p beg '(markdown-inline-code-face
+                                              markdown-html-attr-value-face
+                                              markdown-plain-url-face))
+                      (eq (char-before beg) ?\\))))
+            (text (match-string-no-properties 0))
+            (char (markdown--decode-html-entity text))
+            ((char-displayable-p char)))
+      (list 'face nil 'display (string char))
+    'markdown-html-entity-face))
+
 (defvar markdown-mode-font-lock-keywords
   `((markdown-match-yaml-metadata-begin . ((1 'markdown-markup-face)))
     (markdown-match-yaml-metadata-end . ((1 'markdown-markup-face)))
@@ -2386,7 +2435,7 @@ Depending on your font, some reasonable choices are:
                                  . ((1 'markdown-html-attr-name-face)
                                     (3 'markdown-html-tag-delimiter-face nil t)
                                     (4 'markdown-html-attr-value-face nil t)))))
-    (,markdown-regex-html-entity . 'markdown-html-entity-face)
+    (,markdown-regex-html-entity (0 (markdown--html-entity-properties)))
     (markdown-fontify-list-items)
     (,markdown-regex-footnote . ((1 markdown-markup-properties)    ; [^
                                  (2 (markdown--footnote-marker-properties)) ; label
@@ -8603,13 +8652,21 @@ Translate filenames using `markdown-filename-translate-function'."
   (when (markdown-match-plain-uris last)
     (let* ((start (match-beginning 0))
            (end (match-end 0))
+           (display (get-text-property (1- end) 'display))
            (props (list 'keymap markdown-mode-mouse-map
                         'face 'markdown-plain-url-face
                         'rear-nonsticky t
                         'font-lock-multiline t)))
       (when markdown-mouse-follow-link
         (setq props (append props '(mouse-face markdown-highlight-face))))
-      (add-text-properties start end props)
+      ;; Work around a bug in `markdown-regex-uri'.  In
+      ;; "&lt;https://example.org&gt;", the URL ends before "&gt;",
+      ;; but the regexp includes "&gt".  With markup hidden, the
+      ;; displayed URL would therefore differ from the link target,
+      ;; so skip matches that split a displayed character reference.
+      (unless (and (stringp display)
+                   (eq display (get-text-property end 'display)))
+        (add-text-properties start end props))
       t)))
 
 (defun markdown-toggle-url-hiding (&optional arg)

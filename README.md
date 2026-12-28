@@ -900,6 +900,11 @@ provides an interface to all of the possible customizations:
     (`markdown-toggle-markup-hiding`) or from the Markdown | Show &
     Hide menu.
 
+    Named and numeric HTML character references are displayed as
+    Unicode characters.  For example, `&nbsp;` appears as a nonbreaking
+    space, and `&amp;`, `&#38;`, and `&#x26;` all appear as `&`.
+    Unrecognized references and those in code are displayed literally.
+
     Unicode bullets are used to replace ASCII list item markers.
     The list of characters used, in order of list level, can be
     specified by setting the variable `markdown-list-item-bullets`.
