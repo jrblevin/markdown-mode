@@ -6752,6 +6752,35 @@ This includes preserving whitespace after the pipe."
       (fill-region (point-min) (point-max))
       (should (string-equal (buffer-string) text)))))
 
+(ert-deftest test-markdown-filling/pandoc-fenced-div ()
+  "Filling should not join Pandoc fenced div fences with the text.
+Details: https://github.com/jrblevin/markdown-mode/issues/960"
+  (markdown-test-string "::: note
+Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed do eiusmod
+tempor incididunt ut labore.
+:::
+"
+    (forward-line 1)
+    (let ((fill-column 30))
+      (fill-paragraph))
+    (should (string= (buffer-string) "::: note
+Lorem ipsum dolor sit amet,
+consectetur adipisicing elit,
+sed do eiusmod tempor
+incididunt ut labore.
+:::
+")))
+  (markdown-test-string "::: {.warning}
+Short text.
+:::
+"
+    (forward-line 1)
+    (fill-paragraph)
+    (should (string= (buffer-string) "::: {.warning}
+Short text.
+:::
+"))))
+
 (ert-deftest test-markdown-filling/setext-heading ()
   "Fill paragraph at setext heading.
 Details: https://github.com/jrblevin/markdown-mode/issues/638"
