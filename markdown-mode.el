@@ -1427,7 +1427,7 @@ this property is a list with elements of the form (begin . end)
 giving the bounds of the current and parent list items."
   (save-excursion
     (goto-char start)
-    (let ((prev-list-line -100)
+    (let ((prev-list-pos 0)
           bounds level pre-regexp footnote)
       ;; Find a baseline point with zero list indentation
       (markdown-search-backward-baseline)
@@ -1451,7 +1451,7 @@ giving the bounds of the current and parent list items."
          ;; Make sure this is not a line from a pre block
          ((and (looking-at-p pre-regexp)
                ;; too indented line is also treated as list if previous line is list
-               (>= (- (line-number-at-pos) prev-list-line) 2)))
+               (< prev-list-pos (line-beginning-position 0))))
          ;; If not, then update levels and propertize list item when in range.
          (t
           (let* ((indent (current-indentation))
@@ -1462,7 +1462,7 @@ giving the bounds of the current and parent list items."
             (setq bounds (markdown--append-list-item-bounds
                           marker indent cur-bounds bounds))
             (when (and (<= start (point)) (<= (point) end))
-              (setq prev-list-line (line-number-at-pos first))
+              (setq prev-list-pos first)
               (put-text-property first last 'markdown-list-item bounds)))))
         (end-of-line)))))
 

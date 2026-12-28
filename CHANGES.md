@@ -16,6 +16,7 @@
     - Paragraphs and lists in a footnote are no longer treated as code blocks [gh-963][]
 
 *   Improvements:
+    - Propertizing large lists is no longer quadratic in list length
     - Display HTML character references as Unicode characters when
       markup is hidden
     - Remove unused `color` require, load `rx` at compile time only, and
