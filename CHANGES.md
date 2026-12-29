@@ -18,6 +18,7 @@
       with the surrounding text [gh-960][]
 
 *   Improvements:
+    - Propertizing large lists is no longer quadratic in list length
     - Display HTML character references as Unicode characters when
       markup is hidden
     - Remove unused `color` require, load `rx` at compile time only, and
