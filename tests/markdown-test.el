@@ -4562,6 +4562,21 @@ code line
     ;; The code line should have markdown-pre-face
     (markdown-test-range-has-face 15 23 'markdown-pre-face)))
 
+(ert-deftest test-markdown-font-lock/inline-generic-many-skipped-matches ()
+  "Skipping many matches should not exceed `max-lisp-eval-depth'."
+  (markdown-test-string (apply #'concat (make-list 2000 "[l](http://e.com)\n\n"))
+    (goto-char (point-min))
+    (should-not (markdown-match-inline-generic markdown-regex-uri (point-max) t))))
+
+(ert-deftest test-markdown-font-lock/inline-generic-stale-bounds ()
+  "Outdated code block bounds should not cause an infinite loop."
+  (markdown-test-string "text\n\n    *code*\n\n*outside*\n"
+    (search-forward "    ")
+    (put-text-property (line-beginning-position) (point) 'markdown-pre '(1 2))
+    (goto-char (point-min))
+    (should (markdown-match-inline-generic "\\(\\*[a-z]+\\*\\)" (point-max)))
+    (should (equal (match-string-no-properties 1) "*outside*"))))
+
 (ert-deftest test-markdown-parsing/code-block-at-pos-yaml-metadata ()
   "Ensure `markdown-code-block-at-pos' works in YAML metadata blocks."
   (let ((markdown-use-pandoc-style-yaml-metadata t))

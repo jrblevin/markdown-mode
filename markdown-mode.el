@@ -3172,23 +3172,16 @@ Return nil otherwise."
 (defun markdown-match-inline-generic (regex last &optional faceless)
   "Match inline REGEX from the point to LAST.
 When FACELESS is non-nil, do not return matches where faces have been applied."
-  (when (re-search-forward regex last t)
-    (let ((bounds (markdown-code-block-at-pos (match-beginning 1)))
-          (face (and faceless (text-property-not-all
-                               (match-beginning 0) (match-end 0) 'face nil))))
-      (cond
-       ;; Skip the block, stopping at LAST if no closing fence was found.
-       (bounds
-        (when (< (goto-char (min (or (cl-second bounds) last) last)) last)
-          (markdown-match-inline-generic regex last faceless)))
-       ;; When faces are found in the match range, skip over the match and
-       ;; recursively search again.
-       (face
-        (when (< (goto-char (match-end 0)) last)
-          (markdown-match-inline-generic regex last faceless)))
-       ;; Keep match data and return t when in bounds.
-       (t
-        (<= (match-end 0) last))))))
+  (catch 'found
+    (while (and (< (point) last) (re-search-forward regex last t))
+      (let ((bounds (markdown-code-block-at-pos (match-beginning 1))))
+        (if bounds
+            ;; Advance past the match start even if the block bounds are stale.
+            (let ((end (or (cl-second bounds) last)))
+              (goto-char (min last (max end (1+ (match-beginning 1))))))
+          (unless (and faceless (text-property-not-all
+                                 (match-beginning 0) (match-end 0) 'face nil))
+            (throw 'found t)))))))
 
 (defun markdown-match-code (last)
   "Match inline code fragments from point to LAST."
