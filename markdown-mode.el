@@ -1565,8 +1565,8 @@ easier.
 Opening and closing lines also get the `markdown-fenced-block-delimiter'
 property, whose value is START-PROPERTY on opening lines and the offset
 from the start of the closing line back to the opening fence on closing
-lines, so that `markdown-find-previous-block' can find the nearest fence
-of any kind with a single search.")
+lines, so that `markdown-find-previous-block' and `markdown-code-block-lang'
+can find the nearest fence of any kind with a single search.")
 
 (defun markdown-text-property-at-point (prop)
   (get-text-property (point) prop))
@@ -1641,6 +1641,38 @@ contains non-nil PROP."
                   (setq max-el el)))
            finally return max-el))
 
+(defun markdown--find-previous-fenced-block-delimiter (&optional include-closed)
+  "Find the nearest previous fenced block opening delimiter.
+When INCLUDE-CLOSED is nil, return nil if the nearest valid delimiter
+is a closing fence.  When INCLUDE-CLOSED is non-nil, resolve a valid
+closing fence back to its opening fence.  Orphaned closing fences whose
+opening fence has lost its properties are skipped.
+Return a cons of (POS . BEGIN-PROP), or nil."
+  (save-excursion
+    (catch 'found
+      (while t
+        (let* ((pos (car (markdown-find-previous-prop
+                          'markdown-fenced-block-delimiter)))
+               (val (and pos (get-text-property
+                              pos 'markdown-fenced-block-delimiter))))
+          (unless val (throw 'found nil))
+          (when (symbolp val) (throw 'found (cons pos val)))
+          (let* ((run-start (previous-single-property-change
+                             (1+ pos) 'markdown-fenced-block-delimiter
+                             nil (point-min)))
+                 (open-pos (- run-start val))
+                 (open-val (and (<= (point-min) open-pos)
+                                (< open-pos (point-max))
+                                (get-text-property
+                                 open-pos 'markdown-fenced-block-delimiter))))
+            (when (and open-val (symbolp open-val))
+              (throw 'found (when include-closed (cons open-pos open-val))))
+            ;; Orphan closing fence (e.g. opener was inside an HTML
+            ;; comment): skip past it and keep looking.
+            (when (= run-start (point-min))
+              (throw 'found nil))
+            (goto-char (1- run-start))))))))
+
 (defun markdown-find-previous-block ()
   "Find previous block.
 Detect whether `markdown-syntax-propertize-fenced-block-constructs' was
@@ -1653,32 +1685,7 @@ the block was propertized."
   ;; and it stops there instead of walking back to `point-min' once per
   ;; kind of fence.
   (let ((start-pt (point))
-        (closest-open
-         (save-excursion
-           (catch 'found
-             (while t
-               (let* ((pos (car (markdown-find-previous-prop
-                                 'markdown-fenced-block-delimiter)))
-                      (val (and pos (get-text-property
-                                     pos 'markdown-fenced-block-delimiter))))
-                 (unless val (throw 'found nil))
-                 (when (symbolp val) (throw 'found (cons pos val)))
-                 (let* ((run-start (previous-single-property-change
-                                    (1+ pos) 'markdown-fenced-block-delimiter
-                                    nil (point-min)))
-                        (open-pos (- run-start val))
-                        (open-val (and (<= (point-min) open-pos)
-                                       (< open-pos (point-max))
-                                       (get-text-property
-                                        open-pos
-                                        'markdown-fenced-block-delimiter))))
-                   (when (and open-val (symbolp open-val))
-                     (throw 'found nil))
-                   ;; Orphan closing fence (e.g. opener was inside an HTML
-                   ;; comment): skip past it and keep looking.
-                   (when (= run-start (point-min))
-                     (throw 'found nil))
-                   (goto-char (1- run-start)))))))))
+        (closest-open (markdown--find-previous-fenced-block-delimiter)))
     (when closest-open
       (let* ((length-of-open-match
               (let ((match-d
@@ -4986,26 +4993,24 @@ The beginning of the block may be described by POS-PROP,
 a cons of (pos . prop) giving the position and property
 at the beginning of the block."
   (or pos-prop
-      (setq pos-prop
-            (markdown-max-of-seq
-             #'car
-             (cl-remove-if
-              #'null
-              (cl-mapcar
-               #'markdown-find-previous-prop
-               (markdown-get-fenced-block-begin-properties))))))
+      (setq pos-prop (markdown--find-previous-fenced-block-delimiter t)))
   (when pos-prop
     (goto-char (car pos-prop))
-    (set-match-data (get-text-property (point) (cdr pos-prop)))
-    ;; Note: Hard-coded group number assumes tilde
-    ;; and GFM fenced code regexp groups agree.
-    (let ((begin (match-beginning 3))
-          (end (match-end 3)))
-      (when (and begin end)
-        ;; Fix language strings beginning with periods, like ".ruby".
-        (when (eq (char-after begin) ?.)
-          (setq begin (1+ begin)))
-        (buffer-substring-no-properties begin end)))))
+    (let ((match-d (get-text-property (point) (cdr pos-prop))))
+      (when match-d
+        ;; Note: Hard-coded group 3 (indices 6, 7) assumes tilde and GFM
+        ;; fenced code regexp groups agree.  Adjust by `shift' in case edits
+        ;; earlier in the buffer moved this fence without re-propertizing it.
+        (let ((shift (- (line-beginning-position) (car match-d)))
+              (begin (nth 6 match-d))
+              (end (nth 7 match-d)))
+          (when (and begin end)
+            (setq begin (+ begin shift)
+                  end (+ end shift))
+            ;; Fix language strings beginning with periods, like ".ruby".
+            (when (eq (char-after begin) ?.)
+              (setq begin (1+ begin)))
+            (buffer-substring-no-properties begin end)))))))
 
 (defun markdown-gfm-parse-buffer-for-languages (&optional buffer)
   (with-current-buffer (or buffer (current-buffer))

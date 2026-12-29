@@ -5362,7 +5362,107 @@ x: x
   (markdown-test-file "outline-code.text"
     (goto-char 107) ;; middle of a tilde fenced code block
     (should (string-equal (markdown-code-block-lang
-                           '(83 . markdown-tilde-fence-begin)) "bash"))))
+                           '(83 . markdown-tilde-fence-begin)) "bash")))
+  ;; Test at opening line, middle, closing line (start/end), and after block,
+  ;; for both GFM and tilde fences, including empty blocks and after top edits.
+  (pcase-dolist (`(,text ,expected)
+                 '(("```python\nx = 1\n```\n\nafter\n" "python")
+                   ("~~~sh\necho hi\n~~~\n\nafter\n" "sh")
+                   ("```rust\n```\n" "rust")))
+    (markdown-test-string text
+      (dolist (pos (list (point-min)
+                         (save-excursion (goto-char (point-min)) (forward-line 1) (point))
+                         (save-excursion (goto-char (point-max)) (search-backward (substring text 0 3)) (point))
+                         (point-max)))
+        (goto-char pos)
+        (should (equal (save-excursion (markdown-code-block-lang)) expected)))
+      ;; Remains accurate after inserting text earlier in the buffer.
+      (goto-char (point-min))
+      (insert "Header line\n\n")
+      (syntax-propertize 14)
+      (font-lock-ensure (point-min) 14)
+      (goto-char (point-max))
+      (should (equal (save-excursion (markdown-code-block-lang)) expected))))
+  ;; Edge cases: no fences, YAML front matter, commented-opener orphan closer,
+  ;; and narrowed buffer excluding the opening fence.
+  (markdown-test-string "# Heading\n\nPlain text.\n"
+    (goto-char (point-max))
+    (should-not (markdown-code-block-lang)))
+  (markdown-test-string "---\ntitle: t\n---\n\nbody\n"
+    (goto-char (point-max))
+    (should-not (markdown-code-block-lang)))
+  (markdown-test-string "```python\n<!--\n~~~\n-->\n~~~\n\nX\n"
+    (goto-char (point-max))
+    (should (equal (markdown-code-block-lang) "python")))
+  (markdown-test-string "```python\nx = 1\n```\n\nafter\n"
+    (save-restriction
+      (narrow-to-region 11 (point-max))
+      (goto-char (point-max))
+      (should-not (markdown-code-block-lang)))))
+
+(ert-deftest test-markdown-parsing/code-block-lang-performance ()
+  "`markdown-code-block-lang' does one lookup and stays O(1) on large documents.
+Previously it searched backward once per fence kind to `point-min',
+which made `markdown-fontify-code-blocks-natively' quadratic on large
+documents using a single fence kind."
+  (markdown-test-string
+      (concat (markdown-test-build-fenced-document 800) "Trailing text.\n")
+    (let* ((last-close-pos (save-excursion
+                             (goto-char (point-max))
+                             (search-backward "```")
+                             (line-beginning-position)))
+           (last-open-pos (save-excursion
+                            (goto-char last-close-pos)
+                            (search-backward "```python")
+                            (line-beginning-position)))
+           (prop-calls nil)
+           (stops nil))
+      ;; 1. Deterministic check at closing fence (where native fontification
+      ;; calls `markdown-code-block-lang'): 1 lookup, never scans past last block.
+      (cl-letf* ((orig-find (symbol-function 'markdown-find-previous-prop))
+                 (orig-pspc (symbol-function 'previous-single-property-change))
+                 ((symbol-function 'markdown-find-previous-prop)
+                  (lambda (prop &optional lim)
+                    (push prop prop-calls)
+                    (funcall orig-find prop lim)))
+                 ((symbol-function 'previous-single-property-change)
+                  (lambda (pos prop &optional object limit)
+                    (let ((res (funcall orig-pspc pos prop object limit)))
+                      (when (eq prop 'markdown-fenced-block-delimiter)
+                        (push (or res (point-min)) stops))
+                      res))))
+        (goto-char last-close-pos)
+        (should (equal (save-excursion (markdown-code-block-lang)) "python"))
+        (should (equal prop-calls '(markdown-fenced-block-delimiter)))
+        (should stops)
+        (should (>= (apply #'min stops) last-open-pos))
+        ;; Also survives earlier edits at top of buffer.
+        (goto-char (point-min))
+        (let ((delta (length "Added header\n\n")))
+          (insert "Added header\n\n")
+          (syntax-propertize (1+ delta))
+          (font-lock-ensure (point-min) (1+ delta))
+          (setq prop-calls nil stops nil)
+          (goto-char (+ last-close-pos delta))
+          (should (equal (save-excursion (markdown-code-block-lang)) "python"))
+          (should (equal prop-calls '(markdown-fenced-block-delimiter)))
+          (should stops)
+          (should (>= (apply #'min stops) (+ last-open-pos delta)))))
+      ;; 2. Empirical O(1) vs full-buffer property scan at closing fence.
+      (let* ((close-pos (save-excursion
+                          (goto-char (point-max))
+                          (search-backward "```")
+                          (line-beginning-position)))
+             (t-lang (markdown-test-median-elapsed
+                      5 200 (lambda ()
+                              (goto-char close-pos)
+                              (markdown-code-block-lang))))
+             (t-scan (markdown-test-median-elapsed
+                      5 200 (lambda ()
+                              (goto-char close-pos)
+                              (markdown-find-previous-prop
+                               'markdown-tilde-fence-begin)))))
+        (should (< (* 10 t-lang) t-scan))))))
 
 (ert-deftest test-markdown-parsing/get-lang-mode ()
   "Test `markdown-get-lang-mode'.
