@@ -4647,6 +4647,471 @@ only partially propertized."
                      (list 1 9)))
       (should (equal (markdown-code-block-at-pos (point)) (list 1 9))))))
 
+(defconst markdown-test-fenced-block-properties
+  '(markdown-tilde-fence-begin markdown-tilde-fence-end markdown-fenced-code
+    markdown-yaml-metadata-begin markdown-yaml-metadata-end
+    markdown-yaml-metadata-section markdown-gfm-block-begin
+    markdown-gfm-block-end markdown-gfm-code)
+  "Properties set by `markdown-syntax-propertize-fenced-block-constructs'.")
+
+(defun markdown-test-fenced-block-line-properties ()
+  "Return the fenced block properties at the start of each line.
+Each element is (LINE . PROPERTIES), so that buffers can be compared."
+  (save-excursion
+    (goto-char (point-min))
+    (cl-loop for line from 1
+             collect (cons line (cl-remove-if-not
+                                 #'markdown-text-property-at-point
+                                 markdown-test-fenced-block-properties))
+             until (progn (forward-line) (eobp)))))
+
+(defun markdown-test-stream-fenced-blocks (history reply)
+  "Insert HISTORY, then REPLY in short chunks, propertizing after each.
+REPLY is inserted before a trailing newline, as gptel streams a response.
+Return the fenced block properties at each line, which should be the
+same as those of the same text propertized all at once."
+  (markdown-test-string history
+    (goto-char (point-max))
+    (insert "\n")
+    (let ((marker (copy-marker (1- (point-max)) t)))
+      (cl-loop for i from 0 below (length reply) by 3
+               do (save-excursion
+                    (goto-char marker)
+                    (insert (substring reply i (min (length reply) (+ i 3)))))
+               (syntax-propertize (point-max))
+               (font-lock-ensure)))
+    (markdown-test-fenced-block-line-properties)))
+
+(defun markdown-test-fenced-block-properties-at-once (text)
+  "Return the fenced block properties of TEXT propertized all at once."
+  (markdown-test-string (concat text "\n")
+    (markdown-test-fenced-block-line-properties)))
+
+(ert-deftest test-markdown-parsing/fenced-block-streaming ()
+  "Fenced blocks are propertized the same whether text arrives at once or in
+chunks, when the end of the text is inside a block opened earlier."
+  (dolist (text '(;; Closed block, then an open one.
+                  "```\na\n```\n\ntext\n\n```python\nb = 1\nc = 2\n```\n"
+                  ;; Unclosed tilde fence before a backtick fence.
+                  "~~~\nopen tilde\n\n```\nx\n```\nmore\n"
+                  ;; YAML front matter.
+                  "---\ntitle: t\n---\n\n# H\n\n```\ncode\n```\n"
+                  ;; Unclosed YAML front matter.
+                  "---\ntitle: t\nunclosed: yes\n\n# H\n\ntext\n"
+                  ;; Block opened earlier, closed while streaming.
+                  "```\nopened earlier\n\nstill open\n\nclosed now\n```\n\nafter\n"
+                  ;; Longer fence containing a shorter one.
+                  "````\n```\ninner\n```\n````\n\nafter\n"
+                  ;; Closed tilde block, then an open one.
+                  "~~~\na\n~~~\n\n~~~ shell\nopen\nb\n~~~\n"
+                  ;; Unclosed backtick fence containing a tilde pair.
+                  "```\nunclosed\n~~~\npair\n~~~\nstill\n"))
+    (dolist (split '(0.25 0.5 0.75))
+      (let ((k (floor (* split (length text)))))
+        (should (equal (markdown-test-stream-fenced-blocks
+                        (substring text 0 k) (substring text k))
+                       (markdown-test-fenced-block-properties-at-once text)))))))
+
+(ert-deftest test-markdown-parsing/fenced-block-streaming-after-many-blocks ()
+  "Streaming into a block opened after many closed blocks resumes that block."
+  (let* ((closed (apply #'concat
+                        (cl-loop for i below 50
+                                 collect (format "```\nblock %d\n```\n\n~~~\nt\n~~~\n\n" i))))
+         (history (concat closed "```elisp\n(defun f ()\n"))
+         (reply "  (list 1\n\n        2))\n```\n\nDone.\n"))
+    (should (equal (markdown-test-stream-fenced-blocks history reply)
+                   (markdown-test-fenced-block-properties-at-once
+                    (concat history reply))))
+    (markdown-test-string (concat history "  (more)\n")
+      (goto-char (point-max))
+      (let ((open (markdown-find-previous-block)))
+        (should (eq (cdr open) 'markdown-gfm-block-begin))
+        ;; Somewhere on the opening line ```elisp.
+        (should (<= (1+ (length closed)) (car open) (+ (length closed) 8)))))
+    (markdown-test-string closed
+      (goto-char (point-max))
+      (should-not (markdown-find-previous-block)))))
+
+(ert-deftest test-markdown-parsing/fenced-block-closer-of-commented-opener ()
+  "A closing fence whose opening fence is in a comment closes nothing.
+Propertizing the comment removes the opening fence's properties but not
+those of the closing fence after the comment, which must not hide an
+earlier unclosed block."
+  (markdown-test-string "~~~\n<!--\n```\n-->\n```\n\nX\n"
+    (goto-char (point-max))
+    (insert "~~~\n")
+    (syntax-propertize (point-max))
+    (font-lock-ensure)
+    (should (get-text-property 25 'markdown-tilde-fence-end))
+    (should-not (get-text-property 25 'markdown-tilde-fence-begin))
+    (should (equal (markdown-code-block-at-pos 22) '(1 28)))))
+
+(ert-deftest test-markdown-parsing/fenced-block-delimiter-properties ()
+  "Opening and closing fences carry `markdown-fenced-block-delimiter'."
+  (cl-flet ((check-closer (pos open-beg open-end prop)
+              (let* ((offset (get-text-property pos 'markdown-fenced-block-delimiter))
+                     (open-pos (and (integerp offset) (- pos offset))))
+                (should (integerp offset))
+                (should (> offset 0))
+                (should (<= open-beg open-pos (1- open-end)))
+                (should (eq (get-text-property open-pos 'markdown-fenced-block-delimiter)
+                            prop)))))
+    ;; All fence kinds propertized at once.
+    (pcase-dolist (`(,text ,prop ,markdown-use-pandoc-style-yaml-metadata)
+                   '(("```python\nx = 1\n```\n" markdown-gfm-block-begin nil)
+                     ("~~~sh\necho hi\n~~~\n" markdown-tilde-fence-begin nil)
+                     ("---\ntitle: a\n---\n" markdown-yaml-metadata-begin nil)
+                     ("---\ntitle: a\n...\n" markdown-yaml-metadata-begin t)))
+      (markdown-test-string text
+        (goto-char (point-min))
+        (let ((open-beg (line-beginning-position))
+              (open-end (line-end-position)))
+          (should (eq (get-text-property open-beg 'markdown-fenced-block-delimiter)
+                      prop))
+          (forward-line 1)
+          (should-not (get-text-property (point) 'markdown-fenced-block-delimiter))
+          (forward-line 1)
+          (check-closer (point) open-beg open-end prop))))
+    ;; Incrementally closed blocks (opening and closing propertized separately).
+    (pcase-dolist (`(,open-text ,close-text ,prop ,markdown-use-pandoc-style-yaml-metadata)
+                   '(("```elisp\n(list 1)\n\n" "```\n" markdown-gfm-block-begin nil)
+                     ("~~~sh\necho hi\n\n" "~~~\n" markdown-tilde-fence-begin nil)
+                     ("---\ntitle: a\n\n" "---\n" markdown-yaml-metadata-begin nil)
+                     ("---\ntitle: a\n\n" "...\n" markdown-yaml-metadata-begin t)))
+      (markdown-test-string open-text
+        (goto-char (point-min))
+        (let ((open-beg (line-beginning-position))
+              (open-end (line-end-position))
+              (close-pos (point-max)))
+          (goto-char close-pos)
+          (insert close-text)
+          (syntax-propertize (point-max))
+          (font-lock-ensure)
+          (check-closer close-pos open-beg open-end prop)
+          (goto-char (point-max))
+          (should-not (markdown-find-previous-block)))))
+    ;; Empty fenced blocks (no middle text), both at once and incrementally.
+    (pcase-dolist (`(,open-text ,close-text ,prop)
+                   '(("```\n" "```\n" markdown-gfm-block-begin)
+                     ("~~~\n" "~~~\n" markdown-tilde-fence-begin)
+                     ("---\n" "---\n" markdown-yaml-metadata-begin)))
+      (markdown-test-string (concat open-text close-text)
+        (should (eq (get-text-property 1 'markdown-fenced-block-delimiter) prop))
+        (check-closer (1+ (length open-text)) 1 (length open-text) prop)
+        (goto-char (point-max))
+        (should-not (markdown-find-previous-block)))
+      (markdown-test-string open-text
+        (goto-char (point-max))
+        (insert close-text)
+        (syntax-propertize (point-max))
+        (goto-char (point-max))
+        (should-not (markdown-find-previous-block)))))
+  ;; Single-line backtick fence must not receive delimiter property.
+  (markdown-test-string "```inline```\n"
+    (should-not (get-text-property 1 'markdown-fenced-block-delimiter))
+    (goto-char (point-max))
+    (should-not (markdown-find-previous-block)))
+  ;; `markdown-propertize-end-match' honors optional OPEN-POS.
+  (let* ((gfm-spec (cl-find-if
+                    (lambda (e) (eq (cl-cadar e) 'markdown-gfm-block-begin))
+                    markdown-fenced-block-pairs))
+         (end-reg (markdown-maybe-funcall-regexp (cl-caadr gfm-spec) 3)))
+    (pcase-dolist (`(,open-pos ,expected) '((nil nil) (1 9)))
+      (with-temp-buffer
+        (insert "```\nbody\n```\n")
+        (goto-char 5)
+        (markdown-propertize-end-match end-reg (point-max) gfm-spec 5 open-pos)
+        (should (get-text-property 10 'markdown-gfm-block-end))
+        (should (eql (get-text-property 10 'markdown-fenced-block-delimiter)
+                     expected))))))
+
+(ert-deftest test-markdown-parsing/fenced-block-delimiter-cleanup ()
+  "Re-propertizing or commenting out a fence clears `markdown-fenced-block-delimiter'."
+  ;; Deleting a closing fence removes its delimiter property and reopens the block.
+  (markdown-test-string "```\ncode\n```\n\nafter\n"
+    (goto-char 10)
+    (delete-region 10 13)
+    (insert "not a fence")
+    (syntax-propertize (point-max))
+    (font-lock-ensure)
+    (should-not (get-text-property 10 'markdown-fenced-block-delimiter))
+    (goto-char (point-max))
+    (let ((open (markdown-find-previous-block)))
+      (should (eq (cdr open) 'markdown-gfm-block-begin))
+      (should (<= 1 (car open) 3))))
+  ;; Deleting an opening fence removes its delimiter property.
+  (markdown-test-string "```\nopen\n\nmore\n"
+    (goto-char 1)
+    (delete-region 1 4)
+    (insert "text")
+    (syntax-propertize (point-max))
+    (font-lock-ensure)
+    (should-not (get-text-property 1 'markdown-fenced-block-delimiter))
+    (goto-char (point-max))
+    (should-not (markdown-find-previous-block)))
+  ;; HTML comment removes `markdown-fenced-block-delimiter' inside the comment.
+  (markdown-test-string "<!--\n```\ncode\n```\n-->\n\nafter\n"
+    (should-not (text-property-not-all 1 22 'markdown-fenced-block-delimiter nil))
+    (goto-char (point-max))
+    (should-not (markdown-find-previous-block))))
+
+(ert-deftest test-markdown-parsing/fenced-block-find-previous-block-edge-cases ()
+  "Exercise all branches and boundary checks of `markdown-find-previous-block'."
+  ;; Cases with no open block at `point-max': empty, fence-less, and commented
+  ;; openers with no earlier unclosed block.
+  (dolist (text '(""
+                  "# Heading\n\nPlain **bold** text.\n"
+                  "<!--\n```\n-->\n```\n\nX\n"
+                  "~~~\na\n~~~\n\n<!--\n```\n-->\n```\n\nX\n"))
+    (markdown-test-string text
+      (goto-char (point-max))
+      (should-not (markdown-find-previous-block))))
+  ;; At `point-min' before any fence.
+  (markdown-test-string "intro\n\n```\ncode\n```\n"
+    (goto-char (point-min))
+    (should-not (markdown-find-previous-block)))
+  ;; Unclosed openers of each kind, including via the commented-opener fallback.
+  (pcase-dolist (`(,text ,prop)
+                 '(("```python\nx = 1\n" markdown-gfm-block-begin)
+                   ("~~~sh\necho 1\n" markdown-tilde-fence-begin)
+                   ("---\ntitle: a\n" markdown-yaml-metadata-begin)
+                   ("```\n<!--\n~~~\n-->\n~~~\n\nX\n" markdown-gfm-block-begin)
+                   ("---\n<!--\n```\n-->\n```\n\nX\n" markdown-yaml-metadata-begin)))
+    (markdown-test-string text
+      (goto-char (point-max))
+      (let ((open (markdown-find-previous-block)))
+        (should (eq (cdr open) prop))
+        (should (<= 1 (car open) 10)))))
+  ;; Opener followed by an unpropertized matching closing fence before point.
+  (markdown-test-string "```\nbody\n"
+    (goto-char (point-max))
+    (with-silent-modifications
+      (insert "```\n\nafter\n"))
+    (goto-char (point-max))
+    (should-not (markdown-find-previous-block)))
+  ;; Narrowed buffer where closing fence's `open-pos' is < `point-min'.
+  (markdown-test-string "```\nbody\n```\n\ntrailing\n"
+    (save-restriction
+      (narrow-to-region 10 (point-max))
+      (goto-char (point-max))
+      (should-not (markdown-find-previous-block))))
+  ;; Out-of-bounds offset (open-pos < `point-min' or >= `point-max') must not
+  ;; signal `args-out-of-range'.
+  (dolist (bad-offset '(1000 -100))
+    (markdown-test-string "~~~\nopen\n\n```\n\nX\n"
+      (with-silent-modifications
+        (remove-text-properties 11 14 markdown--syntax-properties)
+        (put-text-property 11 14 'markdown-fenced-block-delimiter bad-offset))
+      (goto-char (point-max))
+      (let ((open (markdown-find-previous-block)))
+        (should (eq (cdr open) 'markdown-tilde-fence-begin))
+        (should (<= 1 (car open) 3))))))
+
+(defun markdown-test-build-fenced-document (n-blocks &optional fence-open fence-close)
+  "Build a markdown document with N-BLOCKS fontified sections and fenced blocks.
+FENCE-OPEN and FENCE-CLOSE default to backtick fences."
+  (let ((open (or fence-open "```python"))
+        (close (or fence-close "```")))
+    (apply #'concat
+           (cl-loop for i below n-blocks
+                    collect (format "## Heading %d\n\nSome **bold**, *italic*, and `code` text.\n\n%s\ndef f_%d(x):\n    return x + %d\n%s\n\n"
+                                    i open i i close)))))
+
+(defun markdown-test-median-elapsed (trials iters fn)
+  "Run FN ITERS times for each of TRIALS post-GC runs; return median seconds."
+  (let ((samples
+         (cl-loop repeat trials
+                  do (garbage-collect)
+                  collect (let ((t0 (float-time)))
+                            (dotimes (_ iters) (funcall fn))
+                            (- (float-time) t0)))))
+    (nth (/ trials 2) (sort samples #'<))))
+
+(ert-deftest test-markdown-parsing/fenced-block-search-stops-at-nearest-fence ()
+  "Searching for an unclosed fenced block does one lookup and stops at the nearest fence.
+Previously, `markdown-find-previous-block' searched backward once per
+fence kind with `point-min' as the only limit, so unused fence kinds
+walked back to the start of the buffer on every edit."
+  (cl-flet ((trace-fenced-search (fn)
+              (let ((block-calls 0)
+                    props stops)
+                (cl-letf* ((orig-block (symbol-function 'markdown-find-previous-block))
+                           (orig-find (symbol-function 'markdown-find-previous-prop))
+                           (orig-pspc (symbol-function 'previous-single-property-change))
+                           ((symbol-function 'markdown-find-previous-block)
+                            (lambda ()
+                              (cl-incf block-calls)
+                              (funcall orig-block)))
+                           ((symbol-function 'markdown-find-previous-prop)
+                            (lambda (prop &optional lim)
+                              (push prop props)
+                              (funcall orig-find prop lim)))
+                           ((symbol-function 'previous-single-property-change)
+                            (lambda (pos prop &optional object limit)
+                              (let ((res (funcall orig-pspc pos prop object limit)))
+                                (when (eq prop 'markdown-fenced-block-delimiter)
+                                  (push (or res (point-min)) stops))
+                                res))))
+                  (list (funcall fn) block-calls props stops)))))
+    ;; Single-fence-kind documents (backticks only, tildes only) and YAML + backticks.
+    (pcase-dolist (`(,open-fence ,close-fence ,prefix)
+                   '(("```python" "```" "")
+                     ("~~~python" "~~~" "")
+                     ("```python" "```" "---\ntitle: doc\n---\n\n")))
+      (markdown-test-string
+          (concat prefix
+                  (markdown-test-build-fenced-document 60 open-fence close-fence)
+                  "Trailing paragraph.\n")
+        (let ((last-close-pos (save-excursion
+                                (goto-char (point-max))
+                                (search-backward close-fence)
+                                (line-beginning-position))))
+          ;; After last closed block: 1 search, stops at last closing fence.
+          (goto-char (point-max))
+          (pcase-let ((`(,res ,_ ,props ,stops)
+                       (trace-fenced-search #'markdown-find-previous-block)))
+            (should-not res)
+            (should (equal props '(markdown-fenced-block-delimiter)))
+            (should stops)
+            (should (>= (apply #'min stops) last-close-pos)))
+          ;; Editing earlier in the buffer must not break O(1) lookup at the end.
+          (goto-char (point-min))
+          (let ((delta (length "Inserted header line\n\n")))
+            (insert "Inserted header line\n\n")
+            (syntax-propertize (1+ delta))
+            (font-lock-ensure (point-min) (1+ delta))
+            (goto-char (point-max))
+            (pcase-let ((`(,res ,_ ,props ,stops)
+                         (trace-fenced-search #'markdown-find-previous-block)))
+              (should-not res)
+              (should (equal props '(markdown-fenced-block-delimiter)))
+              (should stops)
+              (should (>= (apply #'min stops) (+ last-close-pos delta)))))
+          ;; Inside a new trailing unclosed block: 1 search, stops at opener.
+          (goto-char (point-max))
+          (let ((new-open-pos (point)))
+            (insert "\n" open-fence "\nbody\n\nmore\n")
+            (syntax-propertize (point-max))
+            (font-lock-ensure)
+            (goto-char (point-max))
+            (pcase-let ((`(,res ,_ ,props ,stops)
+                         (trace-fenced-search #'markdown-find-previous-block)))
+              (should res)
+              (should (equal props '(markdown-fenced-block-delimiter)))
+              (should stops)
+              (should (>= (apply #'min stops) new-open-pos)))))))
+    ;; Document with no fences: exactly 1 search (not 1 per fence kind).
+    (markdown-test-string
+        (apply #'concat
+               (cl-loop for i below 60
+                        collect (format "## Heading %d\n\nSome **bold** and *italic* text.\n\n" i)))
+      (goto-char (point-max))
+      (pcase-let ((`(,res ,_ ,props ,_)
+                   (trace-fenced-search #'markdown-find-previous-block)))
+        (should-not res)
+        (should (equal props '(markdown-fenced-block-delimiter)))))
+    ;; Orphan closing fence (commented opener) skips in O(1) without 3-way fallback.
+    (markdown-test-string
+        (concat (markdown-test-build-fenced-document 60)
+                "~~~\n<!--\n```\n-->\n```\n\nX\n")
+      (let ((open-pos (save-excursion
+                        (goto-char (point-max))
+                        (search-backward "~~~")
+                        (line-beginning-position))))
+        (goto-char (point-max))
+        (pcase-let ((`(,res ,_ ,props ,stops)
+                     (trace-fenced-search #'markdown-find-previous-block)))
+          (should (eq (cdr res) 'markdown-tilde-fence-begin))
+          (should (cl-every (lambda (p) (eq p 'markdown-fenced-block-delimiter))
+                            props))
+          (should (>= (apply #'min stops) open-pos)))))
+    ;; Streaming edits near the end of a large document never scan past the nearest fence.
+    (markdown-test-string
+        (concat (markdown-test-build-fenced-document 80)
+                "```elisp\n(defun g ()\n\n")
+      (let ((open-pos (save-excursion
+                        (goto-char (point-max))
+                        (search-backward "```elisp")
+                        (line-beginning-position))))
+        (pcase-let ((`(,_ ,block-calls ,props ,stops)
+                     (trace-fenced-search
+                      (lambda ()
+                        (dotimes (i 20)
+                          (goto-char (point-max))
+                          (insert (format "  (list %d)\n\n" i))
+                          (syntax-propertize (point-max)))
+                        (goto-char (point-max))
+                        (insert "```\n\nDone.\n")
+                        (syntax-propertize (point-max))))))
+          (should (> block-calls 0))
+          (should (= (length props) block-calls))
+          (should (cl-every (lambda (p) (eq p 'markdown-fenced-block-delimiter))
+                            props))
+          (should (>= (apply #'min stops) open-pos)))))))
+
+(ert-deftest test-markdown-parsing/fenced-block-find-previous-block-performance ()
+  "Lookup near the end of a large document stays O(1), not linear in document size.
+Compares `markdown-find-previous-block' against a single full-buffer
+property scan in the same fontified buffer, and checks that streaming
+`syntax-propertize' does not slow down linearly as document history grows."
+  ;; 1. Direct O(1) vs full-buffer scan on a large single-fence-kind buffer.
+  (markdown-test-string
+      (concat (markdown-test-build-fenced-document 800) "Trailing text.\n")
+    (cl-flet ((assert-faster-than-full-scan ()
+                (goto-char (point-max))
+                (let ((t-block (markdown-test-median-elapsed
+                                5 200 #'markdown-find-previous-block))
+                      (t-scan (markdown-test-median-elapsed
+                               5 200 (lambda ()
+                                       (markdown-find-previous-prop
+                                        'markdown-tilde-fence-begin)))))
+                  (should (< (* 10 t-block) t-scan)))))
+      ;; Closed block at end.
+      (assert-faster-than-full-scan)
+      ;; Still O(1) after inserting text earlier in the buffer.
+      (goto-char (point-min))
+      (insert "Added header line\n\n")
+      (syntax-propertize 20)
+      (font-lock-ensure (point-min) 20)
+      (assert-faster-than-full-scan)
+      ;; Unclosed block at end.
+      (insert "\n```elisp\n(defun g ()\n\n  (list 1)\n")
+      (syntax-propertize (point-max))
+      (font-lock-ensure)
+      (assert-faster-than-full-scan)))
+  ;; 2. End-to-end streaming `syntax-propertize' scaling across 40x more history.
+  (cl-flet ((measure-stream (n-blocks)
+              (markdown-test-string
+                  (concat (markdown-test-build-fenced-document n-blocks)
+                          "```elisp\n(defun g ()\n\n")
+                (garbage-collect)
+                (let ((t0 (float-time)))
+                  (dotimes (i 50)
+                    (goto-char (point-max))
+                    (insert (format "  (list %d %d)\n\n" i i))
+                    (syntax-propertize (point-max)))
+                  (- (float-time) t0)))))
+    (let ((t-small (measure-stream 20))
+          (t-large (measure-stream 800)))
+      (should (< t-large (max (* 3.0 t-small) 0.05))))))
+
+(ert-deftest test-markdown-parsing/fenced-block-no-fences-performance ()
+  "In a large document with no fences, searching scans the buffer once, not once per fence kind."
+  (markdown-test-string
+      (apply #'concat
+             (cl-loop for i below 800
+                      collect (format "## Heading %d\n\nSome **bold**, *italic*, and `code` text in paragraph %d.\n\n"
+                                      i i)))
+    (goto-char (point-max))
+    (let* ((begin-props (markdown-get-fenced-block-begin-properties))
+           (t-single (markdown-test-median-elapsed
+                      5 80 #'markdown-find-previous-block))
+           (t-all-kinds (markdown-test-median-elapsed
+                         5 80 (lambda ()
+                                (dolist (prop begin-props)
+                                  (markdown-find-previous-prop prop))))))
+      (should (< (* 1.5 t-single) t-all-kinds)))))
+
 (ert-deftest test-markdown-parsing/reference-definition-basic ()
   "Test reference definition function."
   (markdown-test-file "syntax.text"

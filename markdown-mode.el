@@ -1173,6 +1173,7 @@ Group 4 matches the text inside the delimiters.")
         'markdown-gfm-block-begin nil
         'markdown-gfm-block-end nil
         'markdown-gfm-code nil
+        'markdown-fenced-block-delimiter nil
         'markdown-footnote nil
         'markdown-list-item nil
         'markdown-pre nil
@@ -1559,7 +1560,13 @@ MIDDLE-PROPERTY to the text in between the two. The value of *-PROPERTY is the
 `match-data' when the regexp was matched to the text. In the case of
 MIDDLE-PROPERTY, the value is a false match data of the form \\='(begin end), with
 begin and end set to the edges of the \"middle\" text. This makes fontification
-easier.")
+easier.
+
+Opening and closing lines also get the `markdown-fenced-block-delimiter'
+property, whose value is START-PROPERTY on opening lines and the offset
+from the start of the closing line back to the opening fence on closing
+lines, so that `markdown-find-previous-block' can find the nearest fence
+of any kind with a single search.")
 
 (defun markdown-text-property-at-point (prop)
   (get-text-property (point) prop))
@@ -1640,15 +1647,38 @@ Detect whether `markdown-syntax-propertize-fenced-block-constructs' was
 unable to propertize the entire block, but was able to propertize the beginning
 of the block. If so, return a cons of (pos . property) where the beginning of
 the block was propertized."
+  ;; A block that opened before the nearest closing fence has been closed
+  ;; by then, so only an opening fence nearer than every closing fence can
+  ;; still be open.  One search for the nearest fence of any kind suffices,
+  ;; and it stops there instead of walking back to `point-min' once per
+  ;; kind of fence.
   (let ((start-pt (point))
         (closest-open
-         (markdown-max-of-seq
-          #'car
-          (cl-remove-if
-           #'null
-           (cl-mapcar
-            #'markdown-find-previous-prop
-            (markdown-get-fenced-block-begin-properties))))))
+         (save-excursion
+           (catch 'found
+             (while t
+               (let* ((pos (car (markdown-find-previous-prop
+                                 'markdown-fenced-block-delimiter)))
+                      (val (and pos (get-text-property
+                                     pos 'markdown-fenced-block-delimiter))))
+                 (unless val (throw 'found nil))
+                 (when (symbolp val) (throw 'found (cons pos val)))
+                 (let* ((run-start (previous-single-property-change
+                                    (1+ pos) 'markdown-fenced-block-delimiter
+                                    nil (point-min)))
+                        (open-pos (- run-start val))
+                        (open-val (and (<= (point-min) open-pos)
+                                       (< open-pos (point-max))
+                                       (get-text-property
+                                        open-pos
+                                        'markdown-fenced-block-delimiter))))
+                   (when (and open-val (symbolp open-val))
+                     (throw 'found nil))
+                   ;; Orphan closing fence (e.g. opener was inside an HTML
+                   ;; comment): skip past it and keep looking.
+                   (when (= run-start (point-min))
+                     (throw 'found nil))
+                   (goto-char (1- run-start)))))))))
     (when closest-open
       (let* ((length-of-open-match
               (let ((match-d
@@ -1777,10 +1807,12 @@ of the block construct enclosing POS, if it exists. Used in
             #'markdown-text-property-at-point
             (markdown-get-fenced-block-end-properties)))))))))
 
-(defun markdown-propertize-end-match (reg end fence-spec middle-begin)
+(defun markdown-propertize-end-match (reg end fence-spec middle-begin
+                                          &optional open-pos)
   "Get match for REG up to END, if exists, and propertize appropriately.
 FENCE-SPEC is an entry in `markdown-fenced-block-pairs' and
-MIDDLE-BEGIN is the start of the \"middle\" section of the block."
+MIDDLE-BEGIN is the start of the \"middle\" section of the block.
+OPEN-POS, if non-nil, is a position in the opening fence of the block."
   (when (re-search-forward reg end t)
     (let ((close-begin (match-beginning 0)) ; Start of closing line.
           (close-end (match-end 0))         ; End of closing line.
@@ -1794,7 +1826,11 @@ MIDDLE-BEGIN is the start of the \"middle\" section of the block."
         (markdown-syntax-propertize-yaml-metadata middle-begin close-begin))
       ;; Propertize closing line of fenced block.
       (put-text-property close-begin close-end
-                         (cl-cadadr fence-spec) close-data))))
+                         (cl-cadadr fence-spec) close-data)
+      (when open-pos
+        (put-text-property close-begin close-end
+                           'markdown-fenced-block-delimiter
+                           (- close-begin open-pos))))))
 
 (defun markdown--code-fence-single-line-p (begin)
   (save-excursion
@@ -1832,7 +1868,8 @@ start which was previously propertized."
                  (end-reg (markdown-maybe-funcall-regexp
                            (cl-caadr correct-entry) start-length)))
             (markdown-propertize-end-match
-             end-reg end correct-entry enclosed-text-start))))
+             end-reg end correct-entry enclosed-text-start
+             (car prev-begin-block)))))
       ;; find all new blocks within region
       (while (re-search-forward start-reg end t)
         ;; we assume the opening constructs take up (only) an entire line,
@@ -1866,9 +1903,12 @@ start which was previously propertized."
                (markdown-maybe-funcall-regexp (caar correct-entry))
                (line-end-position)))
             ;; mark starting, even if ending is outside of region
-            (put-text-property (match-beginning 0) (match-end 0) prop (match-data t))
-            (markdown-propertize-end-match
-             end-reg end correct-entry enclosed-text-start)))))))
+            (let ((open-beg (match-beginning 0)))
+              (add-text-properties open-beg (match-end 0)
+                                   (list prop (match-data t)
+                                         'markdown-fenced-block-delimiter prop))
+              (markdown-propertize-end-match
+               end-reg end correct-entry enclosed-text-start open-beg))))))))
 
 (defun markdown-syntax-propertize-blockquotes (start end)
   "Match blockquotes from START to END."

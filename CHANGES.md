@@ -34,6 +34,10 @@
     - improve performance to check properties in range by using c functions
     - Fontifying a large table is no longer quadratic in its size: looking
       for inline code on a table row now only searches that row
+    - Checking whether an edit is inside a fenced block opened earlier now
+      stops at the nearest fence of any kind instead of searching back to
+      the start of the buffer once per kind of fence, so editing near the
+      end of a large document is no longer slower the longer it gets
 
   [gh-937]: https://github.com/jrblevin/markdown-mode/pull/937
   [gh-953]: https://github.com/jrblevin/markdown-mode/issues/953
