@@ -10705,6 +10705,7 @@ rows and columns and the column alignment."
                            ".*  $" ; line ending in two spaces
                            "^#+"
                            "^\\(?:   \\)?[-=]+[ \t]*$" ;; setext
+                           "[ \t]*:::+" ; Pandoc fenced div opening or closing fence
                            "[ \t]*\\[\\^\\S-*\\]:[ \t]*$") ; just the start of a footnote def
                          "\\|"))
   (setq-local adaptive-fill-first-line-regexp "\\`[ \t]*[A-Z]?>[ \t]*?\\'")
