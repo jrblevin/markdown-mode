@@ -1047,17 +1047,24 @@ Group 4 matches the info string (optional).
 Group 5 matches the closing brace (optional) and any surrounding whitespace.
 Groups need to agree with `markdown-regex-gfm-code-block-open'.")
 
+(defconst markdown-regex-metadata-key
+  "\\(?1:[[:alpha:]][[:alnum:] _-]*?\\)"
+  "Match a metadata key starting with a letter in group 1.")
+
 (defconst markdown-regex-declarative-metadata
-  "^[ \t]*\\(?:-[ \t]*\\)?\\([[:alpha:]][[:alpha:] _-]*?\\)\\([:=][ \t]*\\)\\(.*\\)$"
-  "Regular expression for matching declarative metadata statements.
-This matches MultiMarkdown metadata as well as YAML and TOML
-assignments such as the following:
+  (concat "^\\(?:" markdown-regex-metadata-key "\\(?2::[ \t]*\\)"
+          "\\|[ \t]*" markdown-regex-metadata-key "\\(?2:=[ \t]*\\)\\)"
+          "\\(?3:.*\\)$")
+  "Match MultiMarkdown and TOML metadata in groups 1 (key), 2 and 3 (value).
+MultiMarkdown permits compact values like `Title:Post'.  Only TOML
+assignments may start with indentation.")
 
-    variable: value
-
-or
-
-    variable = value")
+(defconst markdown-regex-fenced-metadata
+  (concat markdown-regex-declarative-metadata
+          "\\|^[ \t]*\\(?:-[ \t]*\\)?" markdown-regex-metadata-key
+          "\\(?2::\\(?:[ \t]+\\|$\\)\\)\\(?3:.*\\)$")
+  "Also match nested YAML mappings in fenced metadata.
+A colon inside a plain scalar, as in `Meet at 12:30', is not a separator.")
 
 (defconst markdown-regex-pandoc-metadata
   "^\\(%\\)\\([ \t]*\\)\\(.*\\(?:\n[ \t]+.*\\)*\\)"
@@ -1948,7 +1955,7 @@ region of a YAML metadata block as propertized by
   (save-excursion
     (goto-char start)
     (cl-loop
-     while (re-search-forward markdown-regex-declarative-metadata end t)
+     while (re-search-forward markdown-regex-fenced-metadata end t)
      do (progn
           (put-text-property (match-beginning 1) (match-end 1)
                              'markdown-metadata-key (match-data t))

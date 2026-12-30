@@ -3704,6 +3704,43 @@ date: 2015-08-13 11:35:25 EST
     (markdown-test-range-has-face 24 46 'markdown-metadata-value-face)
     (markdown-test-range-has-face 48 50 'markdown-markup-face)))
 
+(ert-deftest test-markdown-font-lock/metadata-key-digits ()
+  "Fontify digits in YAML, TOML and MultiMarkdown metadata keys."
+  (markdown-test-string "---\nkey 1: value\nkey 2: value\n---\n"
+    (markdown-test-range-has-face 5 9 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 10 11 'markdown-markup-face)
+    (markdown-test-range-has-face 12 16 'markdown-metadata-value-face)
+    (markdown-test-range-has-face 18 22 'markdown-metadata-key-face))
+  (markdown-test-string "---\nkey2=42\n---\n"
+    (markdown-test-range-has-face 5 8 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 9 9 'markdown-markup-face)
+    (markdown-test-range-has-face 10 11 'markdown-metadata-value-face))
+  (markdown-test-string "  title2=\"Post\"\nauthor=\"Ellis\"\n"
+    (markdown-test-range-has-face 3 8 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 17 22 'markdown-metadata-key-face))
+  (markdown-test-string "Key 1: value\nTitle: post\n\nPart 2: text"
+    (markdown-test-range-has-face 1 5 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 14 18 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 27 38 nil)))
+
+(ert-deftest test-markdown-font-lock/metadata-key-context ()
+  "Distinguish numbered keys from times in values and ordinary lists."
+  (markdown-test-string "---\nTitle:Post\n---\n"
+    (markdown-test-range-has-face 5 9 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 11 14 'markdown-metadata-value-face))
+  (markdown-test-string "---\nnotes:\n  - Meet at 12:30\n  - key 2: value\n---\n"
+    (markdown-test-range-has-face 5 9 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 16 28 nil)
+    (markdown-test-range-has-face 34 38 'markdown-metadata-key-face))
+  (markdown-test-string "Chapter 12:30 pages\n  Meet at 12:30\nAuthor: Ellis\n"
+    (markdown-test-range-has-face 1 10 'markdown-metadata-key-face)
+    (markdown-test-range-has-face 23 35 nil)
+    (markdown-test-range-has-face 37 42 'markdown-metadata-key-face))
+  (dolist (text '("- Step 1: install" "- Step １: install"))
+    (markdown-test-string text
+      (markdown-test-range-has-face 1 1 'markdown-list-face)
+      (markdown-test-range-has-face 3 (length text) nil))))
+
 (ert-deftest test-markdown-font-lock/incomplete-yaml-metadata ()
   "Fontify an opening YAML fence without a matching closing fence."
   (let ((markdown-use-pandoc-style-yaml-metadata nil))
