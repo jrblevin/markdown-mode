@@ -17,6 +17,7 @@
     - Paragraphs and lists in a footnote are no longer treated as code blocks [gh-963][]
     - Filling a paragraph no longer joins Pandoc fenced div fences (`:::`)
       with the surrounding text [gh-960][]
+    - Highlight digits after the first letter in metadata keys such as `key 1` [gh-722][]
 
 *   Improvements:
     - Propertizing large lists is no longer quadratic in list length
@@ -42,6 +43,7 @@
       a large document and fontifying many code blocks natively no
       longer slow down with document length
 
+  [gh-722]: https://github.com/jrblevin/markdown-mode/issues/722
   [gh-937]: https://github.com/jrblevin/markdown-mode/pull/937
   [gh-953]: https://github.com/jrblevin/markdown-mode/issues/953
   [gh-955]: https://github.com/jrblevin/markdown-mode/issues/955
