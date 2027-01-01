@@ -7,6 +7,7 @@
 *   New Features:
 
 *   Bug fixes:
+    - Avoid excessive Lisp nesting when fontifying many consecutive links
     - Dropping a file with the default `markdown-yank-dnd-method` now inserts a link
     - `markdown-table-align` now handles fullwidth characters correctly [gh-937][]
     - Bold, italic, and other inline constructs spanning a line break are
